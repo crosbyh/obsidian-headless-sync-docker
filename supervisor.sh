@@ -3,7 +3,9 @@
 # exiting, is acted on at once. Sourced by entrypoint.sh after vaults.sh.
 #
 #   supervisor_init             react to SIGTERM and SIGINT from now on
-#   run_child <command>...      run a command and return its status
+#   run_child <command>...      run a command and return its status. Not to be
+#                               used after keep_running: it forgets the children
+#                               that started, so they would not be stopped
 #   keep_running <command>...   start a command that is never meant to exit
 #   supervise                   wait on those: if one exits, whatever its
 #                               status, stop the rest and exit 1

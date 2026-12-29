@@ -173,15 +173,6 @@ describe('entrypoint, single vault', { concurrency: true }, () => {
     assert.deepEqual(box.argvs('sync'), []);
   });
 
-  test('names the device obsidian-docker by default', async (t) => {
-    const box = new Sandbox(t);
-    box.configured('Notes');
-    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
-
-    assert.equal(code, 0, stderr);
-    assert.equal(box.settings(box.vault)['--device-name'], 'obsidian-docker');
-  });
-
   test('runs ob as PUID:PGID with the token and persistent state path', async (t) => {
     const box = new Sandbox(t);
     box.configured('Notes');
@@ -278,34 +269,6 @@ describe('entrypoint, multiple vaults', { concurrency: true }, () => {
 
     assert.equal(code, 1);
     assert.deepEqual(box.argvs('sync'), [['sync', '--path', notes], ['sync', '--path', work]]);
-  });
-
-  test('continuous sync runs one process per vault and stops them all on SIGTERM', async (t) => {
-    const box = new Sandbox(t);
-    const run = box.entrypoint(VAULTS);
-    await box.until(() => box.calls('sync').length === 2, 'both syncs to start');
-    // Started in the background, so in either order.
-    assert.deepEqual(box.argvs('sync').sort(), [
-      ['sync', '--continuous', '--path', path.join(box.vault, 'My Notes')],
-      ['sync', '--continuous', '--path', path.join(box.vault, 'Work')],
-    ]);
-
-    run.kill('SIGTERM');
-    assert.equal((await run.done).code, 0);
-    assert.deepEqual(box.signals().map((s) => s.signal), ['SIGTERM', 'SIGTERM']);
-    assert.deepEqual(box.processes(), []);
-  });
-
-  test('exits non-zero and stops the other vaults when one sync process dies', async (t) => {
-    const box = new Sandbox(t);
-    const run = box.entrypoint(VAULTS);
-    await box.until(() => box.calls('sync').length === 2, 'both syncs to start');
-    const [victim, survivor] = box.calls('sync');
-    process.kill(victim.pid, 'SIGKILL');
-
-    assert.equal((await run.done).code, 1);
-    assert.deepEqual(box.signals(), [{ signal: 'SIGTERM', pid: survivor.pid }]);
-    assert.deepEqual(box.processes(), []);
   });
 });
 

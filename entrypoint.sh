@@ -67,17 +67,23 @@ echo "[obsidian-headless] Running as UID=${PUID} GID=${PGID}"
 # ---------------------------------------------------------------------------
 # Vault setup + optional sync config, applied per vault path
 # ---------------------------------------------------------------------------
+_saved_config() {
+  # _saved_config <local-path> <condition> <value>
+  # Tests what ob has saved for <local-path>: <condition> is JavaScript, given
+  # the saved settings as `saved` and <value> as `value`. False when ob has no
+  # sync config for the path, or its E2E key is missing.
+  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$_status" | VALUE="$3" node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const saved = JSON.parse(s), value = process.env.VALUE;
+      process.exit('"$2"' ? 0 : 1);
+    });' 2>/dev/null
+}
+
 _vault_configured() {
   # _vault_configured <remote-vault-name-or-id> <local-path>
-  # True when <local-path> already has a sync config for that vault (with its
-  # E2E key). ob sync-status exits non-zero when there is no config or the key
-  # is missing; the name/id comparison catches a changed VAULT_NAME.
-  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$2" --json 2>/dev/null) || return 1
-  printf '%s' "$_status" | VAULT_WANT="$1" node -e '
-    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-      const c = JSON.parse(s), w = process.env.VAULT_WANT;
-      process.exit(c.vaultName === w || c.vaultId === w ? 0 : 1);
-    });' 2>/dev/null
+  # Comparing the name/id catches a changed VAULT_NAME.
+  _saved_config "$2" 'saved.vaultName === value || saved.vaultId === value' "$1"
 }
 
 _setup_vault() {
@@ -116,14 +122,27 @@ _setup_vault() {
 
 _config_dir_changed() {
   # _config_dir_changed <local-path> <config-dir>
-  # True when the vault at <local-path> is saved with a different config
-  # directory. False when ob cannot tell: ob sync-config reports what is wrong.
-  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$1" --json 2>/dev/null) || return 1
-  printf '%s' "$_status" | DIR_WANT="$2" node -e '
-    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-      const dir = JSON.parse(s).configDir;
-      process.exit(dir && dir !== process.env.DIR_WANT ? 0 : 1);
-    });' 2>/dev/null
+  # False when ob cannot tell: ob sync-config reports what is wrong.
+  _saved_config "$1" 'saved.configDir && saved.configDir !== value' "$2"
+}
+
+_rehearse() {
+  # _rehearse <ob argument>...
+  # Runs ob on a copy of its state, to learn whether it would succeed without
+  # changing anything. The copy goes on the state volume, not the /run tmpfs,
+  # because the sync database and logs can be large.
+  _copy="${XDG_CONFIG_HOME}/rehearsal"
+  rm -rf "$_copy" # left behind if an earlier start was killed
+  _rehearse_rc=0
+  if su-exec "${PUID}:${PGID}" mkdir -m 700 "$_copy" &&
+    run_child su-exec "${PUID}:${PGID}" cp -R "${XDG_CONFIG_HOME}/obsidian-headless" "$_copy/"; then
+    run_child su-exec "${PUID}:${PGID}" env XDG_CONFIG_HOME="$_copy" ob "$@" >/dev/null || _rehearse_rc=$?
+  else
+    echo "[obsidian-headless] ERROR: could not copy the sync state to ${_copy} to check the settings." >&2
+    _rehearse_rc=1
+  fi
+  rm -rf "$_copy"
+  return "$_rehearse_rc"
 }
 
 _apply_config() {
@@ -137,29 +156,35 @@ _apply_config() {
   # ob queues only the server files a changed filter newly allows, so repeating
   # the same values queues nothing.
   #
-  # ob saves its config.json only if every value is valid. A filter accepted
-  # before a later value is rejected may already have queued files in state.db,
-  # but ob sync skips queued files that the saved filters do not allow.
+  # Each ob call saves its settings only if all of them are valid. A filter
+  # accepted before a later value is rejected may already have queued files in
+  # state.db, but ob sync drops queued files that the saved filters do not allow.
   _config_dir="${CONFIG_DIR:-.obsidian}"
-  _rc=0
-
-  # ob does not queue the server files a new config directory allows, and a
-  # two-way sync then takes the ones missing locally for deletions and deletes
-  # them from the server. Move with config syncing off: turning it back on
-  # below queues them.
-  if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
-    run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
-      --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
-  fi
-
-  [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+  set -- sync-config --path "$_path" \
     --device-name "$DEVICE_NAME" \
     --conflict-strategy "${CONFLICT_STRATEGY:-merge}" \
     --excluded-folders "$EXCLUDED_FOLDERS" \
     --file-types "$FILE_TYPES" \
     --mode "${SYNC_MODE:-bidirectional}" \
     --configs "$SYNC_CONFIGS" \
-    --config-dir "$_config_dir" || _rc=$?
+    --config-dir "$_config_dir"
+  _rc=0
+
+  # ob does not queue the server files a new config directory allows, and a
+  # two-way sync then takes the ones missing locally for deletions and deletes
+  # them from the server. Move with config syncing off: turning it back on
+  # below queues them.
+  #
+  # That is two calls, and the first saves the move whatever the second does. If
+  # the second were rejected, going back to the old settings would be another
+  # move, and queue files. So first check that every setting is valid.
+  if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
+    _rehearse "$@" || _rc=$?
+    [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+      --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
+  fi
+
+  [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob "$@" || _rc=$?
   if [ "$_rc" -eq 0 ]; then
     return 0
   fi

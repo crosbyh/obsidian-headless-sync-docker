@@ -437,7 +437,7 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 node --test tests/*.test.js tests/contract/*.test.js
 ```
 
-This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
+This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 
