@@ -16,7 +16,8 @@ DEVICE_NAME="${DEVICE_NAME:-obsidian-docker}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/config}"
 
 # Writable home for anything else that insists on $HOME (tmpfs, always clean).
-export HOME="/run/obsidian-home"
+# RUNTIME_HOME is for the tests: an unprivileged user cannot write to /run.
+export HOME="${RUNTIME_HOME:-/run/obsidian-home}"
 
 _setup_home() {
   mkdir -p "${HOME}" "${XDG_CONFIG_HOME}/obsidian-headless"

@@ -23,7 +23,29 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # Gates build-and-push for every trigger, including version-check calls.
+  test:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      # Run in the image's own base, so the scripts meet the same BusyBox shell
+      # and utilities they are published with, as an unprivileged user.
+      - name: Run startup and healthcheck tests
+        run: |
+          set -euo pipefail
+          BASE_IMAGE=$(sed -n 's/^FROM //p' Dockerfile)
+          docker run --rm --init --user node --env REQUIRE_BUSYBOX=1 \
+            --volume "$PWD:/repo:ro" --workdir /repo \
+            "$BASE_IMAGE" sh -c 'node --test tests/*.test.js'
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
 
     permissions:

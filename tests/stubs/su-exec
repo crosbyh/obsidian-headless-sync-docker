@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stub `su-exec <uid:gid> <command>...`: stays the same user, but like the real
+# one it replaces itself with the command and resets HOME. The caller's HOME and
+# the requested user are logged as "<uid:gid> <HOME>".
+echo "$1 $HOME" >> "$SANDBOX/su-exec.log"
+export SU_EXEC_USER="$1"
+export HOME="$SANDBOX/passwd-home"
+shift
+exec "$@"

@@ -410,6 +410,16 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 ---
 
+## Running the Tests
+
+```bash
+node --test tests/*.test.js
+```
+
+This runs the real startup and healthcheck scripts against a stub `ob`. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image. See [tests/README.md](tests/README.md) for how to add a test.
+
+---
+
 ## License
 
 MIT
