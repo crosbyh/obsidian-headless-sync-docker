@@ -1,54 +1,20 @@
 #!/bin/sh
 set -e
 
-PUID="${PUID:-1000}"
-PGID="${PGID:-1000}"
-VAULT_PATH="${VAULT_PATH:-/vault}"
+# shellcheck source=vaults.sh
+. "$(dirname "$0")/vaults.sh"
+
 # Default here, not only in compose.yml: without it ob falls back to the
 # container hostname, so every recreate shows up as a new device in Sync history.
 DEVICE_NAME="${DEVICE_NAME:-obsidian-docker}"
-
-# CLI state (auth/device/sync db) goes to $XDG_CONFIG_HOME/obsidian-headless.
-# HOME cannot be used for this: su-exec resets HOME to the target UID's passwd
-# entry (/home/node for UID 1000), which is empty on the read-only rootfs.
-# XDG_CONFIG_HOME survives the privilege drop, and /data is a volume so the
-# registered sync device identity persists across container recreates.
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/config}"
-
-# Writable home for anything else that insists on $HOME (tmpfs, always clean).
-# RUNTIME_HOME is for the tests: an unprivileged user cannot write to /run.
-export HOME="${RUNTIME_HOME:-/run/obsidian-home}"
 
 _setup_home() {
   mkdir -p "${HOME}" "${XDG_CONFIG_HOME}/obsidian-headless"
   chown -R "${PUID}:${PGID}" "${HOME}" "${XDG_CONFIG_HOME}"
 }
 
-# ---------------------------------------------------------------------------
-# _FILE secrets support: file_env VAR resolves VAR from VAR_FILE (Docker/Podman
-# secrets convention). Setting both VAR and VAR_FILE is an error.
-# ---------------------------------------------------------------------------
-file_env() {
-  _var="$1"
-  _fvar="${_var}_FILE"
-  eval "_val=\${${_var}:-}"
-  eval "_fval=\${${_fvar}:-}"
-  if [ -n "$_val" ] && [ -n "$_fval" ]; then
-    echo "[obsidian-headless] ERROR: both ${_var} and ${_fvar} are set — use one." >&2
-    exit 1
-  fi
-  if [ -n "$_fval" ]; then
-    if [ ! -r "$_fval" ]; then
-      echo "[obsidian-headless] ERROR: ${_fvar} points to an unreadable file: ${_fval}" >&2
-      exit 1
-    fi
-    eval "${_var}=\$(cat \"\$_fval\")"
-    export "${_var?}"
-  fi
-}
-
-file_env OBSIDIAN_AUTH_TOKEN
-file_env VAULT_PASSWORD
+load_secret OBSIDIAN_AUTH_TOKEN
+load_secret VAULT_PASSWORD
 
 # ---------------------------------------------------------------------------
 # Subcommand dispatch — lets helpers and raw ob commands be called directly:
@@ -210,41 +176,28 @@ _apply_config() {
 }
 
 # ---------------------------------------------------------------------------
-# Enumerate configured vaults.
-#
-# Multi-vault: VAULT_NAME_1, VAULT_NAME_2, ... (with optional VAULT_PASSWORD_n
-# or VAULT_PASSWORD_n_FILE), each syncing to $VAULT_PATH/<vault name>.
-# Single-vault: VAULT_NAME (+ VAULT_PASSWORD), syncing to $VAULT_PATH itself.
+# Set up every configured vault, collecting the paths to sync.
 # ---------------------------------------------------------------------------
 VAULT_PATHS=""
 
-if [ -n "${VAULT_NAME_1:-}" ]; then
-  if [ -n "${VAULT_NAME:-}" ]; then
-    echo "[obsidian-headless] WARNING: VAULT_NAME is ignored because numbered VAULT_NAME_1... vars are set." >&2
+_prepare_vault() {
+  # _prepare_vault <vault-name or empty> <local-path> <password-variable>
+  # VAULT_PASSWORD was loaded above; loading it twice would find both forms set.
+  [ "$3" = VAULT_PASSWORD ] || load_secret "$3"
+  if [ -n "$1" ]; then
+    eval "_vpass=\${$3:-}"
+    # shellcheck disable=SC2154 # assigned by the eval
+    _setup_vault "$1" "$_vpass" "$2"
   fi
-  _n=1
-  while :; do
-    eval "_vname=\${VAULT_NAME_${_n}:-}"
-    if [ -z "$_vname" ]; then
-      break
-    fi
-    file_env "VAULT_PASSWORD_${_n}"
-    eval "_vpass=\${VAULT_PASSWORD_${_n}:-}"
-    _vpath="${VAULT_PATH}/${_vname}"
-    _setup_vault "$_vname" "$_vpass" "$_vpath"
-    _apply_config "$_vname" "$_vpath"
-    VAULT_PATHS="${VAULT_PATHS}${_vpath}
+  _apply_config "$1" "$2"
+  VAULT_PATHS="${VAULT_PATHS}$2
 "
-    _n=$((_n + 1))
-  done
-else
-  if [ -n "$VAULT_NAME" ]; then
-    _setup_vault "$VAULT_NAME" "$VAULT_PASSWORD" "$VAULT_PATH"
-  fi
-  _apply_config "$VAULT_NAME" "$VAULT_PATH"
-  VAULT_PATHS="${VAULT_PATH}
-"
+}
+
+if vaults_are_numbered && [ -n "${VAULT_NAME:-}" ]; then
+  echo "[obsidian-headless] WARNING: VAULT_NAME is ignored because numbered VAULT_NAME_1... vars are set." >&2
 fi
+each_vault _prepare_vault
 
 # ---------------------------------------------------------------------------
 # One-shot mode: run a single sync per vault, then exit.

@@ -71,6 +71,30 @@ describe('healthcheck', { concurrency: true }, () => {
     assert.equal(box.calls('sync-status')[0].env.OBSIDIAN_AUTH_TOKEN, 'token-from-file');
   });
 
+  test('uses OBSIDIAN_AUTH_TOKEN without complaint when the _FILE variable is set too', async (t) => {
+    const box = new Sandbox(t);
+    await box.startSync();
+    const { code, stdout, stderr } = await box.healthcheck({ OBSIDIAN_AUTH_TOKEN_FILE: box.file('token', 'from-file') }).done;
+
+    assert.deepEqual({ code, stdout, stderr }, { code: 0, stdout: '', stderr: '' });
+    assert.equal(box.calls('sync-status')[0].env.OBSIDIAN_AUTH_TOKEN, 'test-token');
+  });
+
+  test('leaves secrets it cannot use to startup', async (t) => {
+    const box = new Sandbox(t);
+    await box.startSync();
+    const missing = path.join(box.dir, 'missing');
+    const { code, stdout, stderr } = await box.healthcheck({
+      OBSIDIAN_AUTH_TOKEN: undefined,
+      OBSIDIAN_AUTH_TOKEN_FILE: missing,
+      VAULT_PASSWORD_FILE: missing,
+      VAULT_NAME_1: 'Notes',
+      VAULT_PASSWORD_1_FILE: missing,
+    }).done;
+
+    assert.deepEqual({ code, stdout, stderr }, { code: 0, stdout: '', stderr: '' });
+  });
+
   test('uses the production paths when nothing overrides them', async (t) => {
     const box = new Sandbox(t);
     await box.startSync();
