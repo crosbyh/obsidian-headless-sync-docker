@@ -81,9 +81,22 @@ class Vault {
   }
 
   async start(env) {
-    const run = await this.box.entrypoint({ VAULT_NAME: 'Notes', SYNC_ONESHOT: 'true', ...env }).done;
+    const run = await this.#run(env);
     assert.equal(run.code, 0, run.stderr);
+  }
+
+  // Start with settings that ob refuses, for the reason given.
+  async rejects(env, reason) {
+    const run = await this.#run(env);
+    assert.equal(run.code, 1, run.stderr);
+    assert.equal(run.stderr.match(reason)?.length, 1, run.stderr);
+    assert.deepEqual(fs.readdirSync(this.box.config), ['obsidian-headless'], 'no copy of the state should be left');
+  }
+
+  async #run(env) {
+    const run = await this.box.entrypoint({ VAULT_NAME: 'Notes', SYNC_ONESHOT: 'true', ...env }).done;
     assert.deepEqual(this.box.argvs('sync-setup'), [], 'the handmade config.json should count as set up');
+    return run;
   }
 
   // Tables are ob's own, so a changed schema fails here.
@@ -179,6 +192,33 @@ describe('entrypoint with the real ob', { skip, concurrency: true }, () => {
       await vault.start({ ...configs, ...after });
       assert.deepEqual(vault.pending(), queued);
       assert.deepEqual(vault.settings().configs, ['app']);
+    });
+  }
+
+  // Moving the config directory takes more than one ob call, so a value rejected
+  // on the way must not leave the move half done.
+  const moved = { CONFIG_DIR: '.obsidian-server' };
+  for (const [what, bad, reason] of [
+    ['SYNC_MODE', { ...moved, SYNC_MODE: 'pull_only' }, /Invalid sync mode: "pull_only"/g],
+    ['CONFLICT_STRATEGY', { ...moved, CONFLICT_STRATEGY: 'newest' }, /Invalid conflict strategy: "newest"/g],
+    ['FILE_TYPES', { ...moved, FILE_TYPES: 'images' }, /Invalid file type: "images"/g],
+    ['SYNC_CONFIGS', { ...moved, SYNC_CONFIGS: 'app,hotkeys' }, /Invalid config: "hotkeys"/g],
+    ['CONFIG_DIR', { CONFIG_DIR: 'config' }, /Invalid config directory: "config"/g],
+    ['SYNC_MODE, with fewer SYNC_CONFIGS', { ...moved, SYNC_CONFIGS: 'app', SYNC_MODE: 'pull_only' }, /Invalid sync mode/g],
+    ['CONFIG_DIR, with fewer EXCLUDED_FOLDERS', { CONFIG_DIR: 'config', EXCLUDED_FOLDERS: '' }, /Invalid config directory/g],
+  ]) {
+    test(`a new CONFIG_DIR rejected for a bad ${what} changes nothing, so undoing it queues nothing`, async (t) => {
+      const env = { SYNC_CONFIGS: 'app,hotkey', EXCLUDED_FOLDERS: 'Private' };
+      const vault = await Vault.startedWith(t, env);
+      const before = vault.settings();
+
+      await vault.rejects({ ...env, ...bad }, reason);
+      assert.deepEqual(vault.settings(), before);
+      assert.deepEqual(vault.pending(), []);
+
+      await vault.start(env);
+      assert.deepEqual(vault.settings(), before);
+      assert.deepEqual(vault.pending(), []);
     });
   }
 });

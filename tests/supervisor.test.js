@@ -34,6 +34,15 @@ async function running(box, env) {
 const pids = (entries) => entries.map(({ pid }) => pid).sort();
 
 describe('stopping continuous syncs', { concurrency: 4 }, () => {
+  test('runs one process per vault', async (t) => {
+    const box = new Sandbox(t);
+    await running(box, VAULTS);
+    // Started in the background, so in any order.
+    assert.deepEqual(box.argvs('sync').sort(), ['Archive', 'My Notes', 'Work'].map(
+      (name) => ['sync', '--continuous', '--path', path.join(box.vault, name)],
+    ));
+  });
+
   for (const signal of ['SIGTERM', 'SIGINT']) {
     test(`${signal} stops every vault at once and exits 0`, async (t) => {
       const box = new Sandbox(t);

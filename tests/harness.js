@@ -172,9 +172,14 @@ class Sandbox {
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
   }
 
+  // Entries of the `ob` stub's log that have `key`: argv, signal or stopped.
+  #obLog(key) {
+    return this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry[key]);
+  }
+
   // `ob` calls so far, oldest first: { argv, env, user, stdin, pid }.
   calls(subcommand) {
-    const calls = this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.argv);
+    const calls = this.#obLog('argv');
     return subcommand ? calls.filter((call) => call.argv[0] === subcommand) : calls;
   }
 
@@ -197,12 +202,12 @@ class Sandbox {
 
   // Signals received by running `ob` calls: { signal, pid }.
   signals() {
-    return this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.signal);
+    return this.#obLog('signal');
   }
 
   // Pids of `ob` calls that finished in their own time after a signal.
   stopped() {
-    return this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.stopped).map(({ pid }) => pid);
+    return this.#obLog('stopped').map(({ pid }) => pid);
   }
 
   // Privilege drops so far, as "<uid:gid> <caller's HOME>".
