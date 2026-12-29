@@ -22,15 +22,16 @@ RUN npm install -g "obsidian-headless@${OBSIDIAN_HEADLESS_VERSION}" \
            /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn* \
            /root/.npm /tmp/*
 
-# Copy helper scripts. docker-entrypoint and healthcheck source vaults.sh from
-# the directory they are in. Modes are set in full, so a restrictive umask in the
-# build context cannot leave them unreadable to a non-root user.
+# Copy helper scripts. docker-entrypoint and healthcheck source the .sh files
+# from the directory they are in. Modes are set in full, so a restrictive umask
+# in the build context cannot leave them unreadable to a non-root user.
 COPY entrypoint.sh  /usr/local/bin/docker-entrypoint
 COPY get-token.sh   /usr/local/bin/get-token
 COPY healthcheck.sh /usr/local/bin/healthcheck
 COPY vaults.sh      /usr/local/bin/vaults.sh
+COPY supervisor.sh  /usr/local/bin/supervisor.sh
 RUN chmod 755 /usr/local/bin/docker-entrypoint /usr/local/bin/get-token /usr/local/bin/healthcheck \
- && chmod 644 /usr/local/bin/vaults.sh
+ && chmod 644 /usr/local/bin/vaults.sh /usr/local/bin/supervisor.sh
 
 # CLI state (auth/device/sync db) lives under XDG_CONFIG_HOME. Set it via ENV
 # rather than the entrypoint: su-exec overwrites HOME with the target UID's

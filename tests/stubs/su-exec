@@ -1,8 +1,18 @@
 #!/bin/sh
 # Stub `su-exec <uid:gid> <command>...`: stays the same user, but like the real
 # one it replaces itself with the command and resets HOME. The caller's HOME and
-# the requested user are logged as "<uid:gid> <HOME>".
+# the requested user are logged as "<uid:gid> <HOME>". If a test asked for it, the
+# first command containing the given text first signals the process that made it.
 echo "$1 $HOME" >> "$SANDBOX/su-exec.log"
+if [ -e "$SANDBOX/signal-at-start" ]; then
+  read -r signal text < "$SANDBOX/signal-at-start"
+  case "$*" in
+    *"$text"*)
+      rm "$SANDBOX/signal-at-start"
+      kill -s "$signal" "$PPID"
+      ;;
+  esac
+fi
 export SU_EXEC_USER="$1"
 export HOME="$SANDBOX/passwd-home"
 shift

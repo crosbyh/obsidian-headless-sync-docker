@@ -131,7 +131,7 @@ VAULT_NAME_2=Work
 VAULT_PASSWORD_2=work-vault-e2e-password
 ```
 
-Each vault syncs to a subdirectory of the vault volume named after the vault (e.g. `./vault/Personal`, `./vault/Work`). Shared settings (`DEVICE_NAME`, `CONFLICT_STRATEGY`, `SYNC_MODE`, etc.) apply to every vault. If any vault's sync process dies, the container exits so the restart policy can bring everything back up.
+Each vault syncs to a subdirectory of the vault volume named after the vault (e.g. `./vault/Personal`, `./vault/Work`). Shared settings (`DEVICE_NAME`, `CONFLICT_STRATEGY`, `SYNC_MODE`, etc.) apply to every vault. If any vault's sync process exits, the container stops the others straight away and exits non-zero, so the restart policy can bring everything back up.
 
 `VAULT_NAME` is ignored when numbered variables are present.
 
@@ -146,6 +146,8 @@ docker compose run --rm -e SYNC_ONESHOT=true obsidian-sync
 ```
 
 Pair with `restart: "no"` if you set it permanently in compose.
+
+Stopping the container during a one-shot run stops the current sync and skips the remaining vaults. The exit code is then `143` (`SIGTERM`, as sent by `docker stop`) or `130` (`SIGINT`, Ctrl-C), because not every vault was synced.
 
 ---
 
@@ -391,6 +393,8 @@ docker compose up -d
 ```bash
 docker compose down
 ```
+
+The container passes the stop signal to every sync process at once and waits for them to finish. Docker kills whatever is still running after 10 seconds; if a sync needs longer, set [`stop_grace_period`](https://docs.docker.com/reference/compose-file/services/#stop_grace_period) in `compose.yml`.
 
 Your vault files remain on disk at `VAULT_HOST_PATH`.
 

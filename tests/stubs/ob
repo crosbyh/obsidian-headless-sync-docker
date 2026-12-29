@@ -18,25 +18,29 @@ const record = (entry) =>
 const rules = JSON.parse(fs.readFileSync(path.join(SANDBOX, 'ob-rules.json'), 'utf8'));
 const rule = rules.find((r) => r.when.every((word) => argv.includes(word)));
 const continuous = argv[0] === 'sync' && argv.includes('--continuous') && !rule;
+const running = continuous || rule?.runs;
 
-if (continuous) {
+if (running) {
   // Handlers go in before the call is logged: a test may signal us as soon as
   // it sees the log entry.
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
       record({ signal });
-      process.exit(0);
+      setTimeout(() => {
+        record({ stopped: signal });
+        process.exit(rule?.exit ?? 0);
+      }, rule?.stopsAfter ?? 0);
     });
   }
   setInterval(() => {}, 1 << 30);
 }
-record({ argv, env, user: SU_EXEC_USER });
+record({ argv, env, user: SU_EXEC_USER, stdin: fs.readlinkSync('/proc/self/fd/0') });
 
 if (REAL_OB && !rule && !['sync', 'sync-setup'].includes(argv[0])) {
   const { status, error } = spawnSync(REAL_OB, argv, { env, stdio: 'inherit' });
   if (error) throw error;
   process.exitCode = status ?? 1;
-} else if (!continuous) {
+} else if (!running) {
   if (rule?.stdout) fs.writeSync(1, rule.stdout);
   if (rule?.stderr) fs.writeSync(2, rule.stderr);
   process.exitCode = rule?.exit ?? 0;
