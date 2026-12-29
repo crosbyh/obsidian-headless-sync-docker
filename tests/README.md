@@ -8,6 +8,8 @@ The tests run `entrypoint.sh` and `healthcheck.sh` as real processes and check w
 
 CI runs them in the Dockerfile's base image before anything is built or pushed.
 
+They run the scripts in this repo. With `INSTALLED_BIN=/usr/local/bin` they run `docker-entrypoint` and `healthcheck` from that directory instead, directly rather than through `sh`. CI does this in the image it has just built, before pushing it, to prove that everything the scripts need was installed and is readable by a non-root user.
+
 ## Contract tests
 
 `tests/contract` runs the entrypoint with a real `ob`, to check what a stub cannot show: which values reset a setting, and which server files a changed setting queues for download. It works offline from a handmade `config.json` and a seeded `state.db`; only `ob sync` and `ob sync-setup` are stubbed. It needs Node 22.13+ and the path of an installed `ob`, and is skipped without one:

@@ -11,6 +11,8 @@ const { sandboxProcesses } = require('./process-scope.js');
 const REPO = path.dirname(__dirname);
 const STUBS = path.join(__dirname, 'stubs');
 const TIMEOUT_MS = 20_000;
+// Where the image installs the scripts, to test those instead of the repo's.
+const { INSTALLED_BIN } = process.env;
 const USER = `${process.getuid()}:${process.getgid()}`;
 
 function findOnPath(command) {
@@ -103,16 +105,18 @@ class Sandbox {
   }
 
   entrypoint(env, args = []) {
-    return this.#shell('entrypoint.sh', args, env);
+    return this.#script('entrypoint.sh', 'docker-entrypoint', args, env);
   }
 
   healthcheck(env) {
-    return this.#shell('healthcheck.sh', [], env);
+    return this.#script('healthcheck.sh', 'healthcheck', [], env);
   }
 
-  #shell(script, args, env) {
+  #script(source, installed, args, env) {
+    // Run directly, as Docker and Podman do, so its mode and #! line count too.
+    if (INSTALLED_BIN) return this.#spawn(path.join(INSTALLED_BIN, installed), args, env);
     const [command, ...prefix] = busybox ? [busybox, 'sh'] : ['sh'];
-    return this.#spawn(command, [...prefix, path.join(REPO, script), ...args], env);
+    return this.#spawn(command, [...prefix, path.join(REPO, source), ...args], env);
   }
 
   // Start a continuous sync without the entrypoint, for the healthcheck to find.

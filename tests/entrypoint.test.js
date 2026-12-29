@@ -262,6 +262,14 @@ describe('entrypoint, multiple vaults', { concurrency: true }, () => {
     });
   }
 
+  test('warns once that VAULT_NAME is ignored', async (t) => {
+    const box = new Sandbox(t);
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, ...VAULTS, VAULT_NAME: 'Old' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.equal(stderr.match(/WARNING: VAULT_NAME is ignored/g)?.length, 1, stderr);
+  });
+
   test('one-shot still syncs the remaining vaults when one fails, then exits non-zero', async (t) => {
     const box = new Sandbox(t);
     const [notes, work] = [path.join(box.vault, 'My Notes'), path.join(box.vault, 'Work')];
@@ -330,6 +338,17 @@ describe('entrypoint, secrets from files', { concurrency: true }, () => {
 
     assert.equal(code, 0, stderr);
     assert.deepEqual(box.argvs('sync-setup')[0].slice(-2), ['--password', 'from-file']);
+  });
+
+  test('reads numbered passwords only for the vaults being set up, not for commands', async (t) => {
+    const box = new Sandbox(t);
+    const env = { VAULT_NAME_1: 'Notes', VAULT_PASSWORD_1_FILE: path.join(box.dir, 'missing') };
+
+    assert.equal((await box.entrypoint(env, ['ob', 'sync-list-remote']).done).code, 0);
+    const { code, stderr } = await box.entrypoint(env).done;
+    assert.equal(code, 1);
+    assert.match(stderr, /VAULT_PASSWORD_1_FILE points to an unreadable file/);
+    assert.deepEqual(box.argvs(), [['sync-list-remote']]);
   });
 
   for (const [name, vault] of [

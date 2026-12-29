@@ -128,6 +128,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The other test steps run the scripts from the repo. This one runs the
+      # copies installed in the image, so a file left out of the Dockerfile, or
+      # unreadable to a non-root user, stops the push.
+      - name: Test the scripts installed in the image
+        run: |
+          set -euo pipefail
+          IMAGE=obsidian-headless-sync:scan
+
+          docker run --rm --init --network none --user node \
+            --env REQUIRE_BUSYBOX=1 --env INSTALLED_BIN=/usr/local/bin \
+            --volume "$PWD:/repo:ro" --workdir /repo --entrypoint sh \
+            "$IMAGE" -c 'node --test tests/*.test.js'
+
+          # Without stubs: the image's own entrypoint, su-exec and ob.
+          docker run --rm --network none "$IMAGE" ob --version
+
+          # The healthcheck by path, as obsidian-sync.container calls it. With no
+          # sync running it must say so; any other failure is a broken script.
+          STATUS=0
+          OUTPUT=$(docker run --rm --network none --entrypoint /usr/local/bin/healthcheck "$IMAGE" 2>&1) || STATUS=$?
+          echo "healthcheck exited ${STATUS}: ${OUTPUT}"
+          [[ "$STATUS" -eq 1 && "$OUTPUT" == "unhealthy: no ob sync process running" ]]
+
       # The startup script relies on how this ob version resets settings and
       # queues downloads, which the stub in the test job cannot show. Runs on
       # every trigger, before the push. REAL_OB makes a missing ob an error.
