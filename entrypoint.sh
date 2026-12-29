@@ -3,6 +3,8 @@ set -e
 
 # shellcheck source=vaults.sh
 . "$(dirname "$0")/vaults.sh"
+# shellcheck source=supervisor.sh
+. "$(dirname "$0")/supervisor.sh"
 
 # Default here, not only in compose.yml: without it ob falls back to the
 # container hostname, so every recreate shows up as a new device in Sync history.
@@ -37,6 +39,9 @@ case "$1" in
     exec su-exec "${PUID}:${PGID}" "$@"
     ;;
 esac
+
+# From here a stop signal ends startup. As PID 1 the shell would ignore it.
+supervisor_init
 
 # ---------------------------------------------------------------------------
 # Validate required env vars
@@ -99,7 +104,7 @@ _setup_vault() {
   if [ -n "$CONFIG_DIR" ]; then
     set -- "$@" --config-dir "$CONFIG_DIR"
   fi
-  if ! su-exec "${PUID}:${PGID}" "$@"; then
+  if ! run_child su-exec "${PUID}:${PGID}" "$@"; then
     echo "[obsidian-headless] ERROR: ob sync-setup failed for vault '$_name'." >&2
     echo "[obsidian-headless] Check OBSIDIAN_AUTH_TOKEN and the vault name are correct." >&2
     if [ -z "$_pass" ]; then
@@ -143,11 +148,11 @@ _apply_config() {
   # them from the server. Move with config syncing off: turning it back on
   # below queues them.
   if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+    run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
       --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
   fi
 
-  [ "$_rc" -ne 0 ] || su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+  [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
     --device-name "$DEVICE_NAME" \
     --conflict-strategy "${CONFLICT_STRATEGY:-merge}" \
     --excluded-folders "$EXCLUDED_FOLDERS" \
@@ -176,9 +181,9 @@ _apply_config() {
 }
 
 # ---------------------------------------------------------------------------
-# Set up every configured vault, collecting the paths to sync.
+# Set up every configured vault.
 # ---------------------------------------------------------------------------
-VAULT_PATHS=""
+VAULT_COUNT=0
 
 _prepare_vault() {
   # _prepare_vault <vault-name or empty> <local-path> <password-variable>
@@ -190,8 +195,7 @@ _prepare_vault() {
     _setup_vault "$1" "$_vpass" "$2"
   fi
   _apply_config "$1" "$2"
-  VAULT_PATHS="${VAULT_PATHS}$2
-"
+  VAULT_COUNT=$((VAULT_COUNT + 1))
 }
 
 if vaults_are_numbered && [ -n "${VAULT_NAME:-}" ]; then
@@ -202,63 +206,45 @@ each_vault _prepare_vault
 # ---------------------------------------------------------------------------
 # One-shot mode: run a single sync per vault, then exit.
 # ---------------------------------------------------------------------------
+_sync_once() {
+  # _sync_once <vault-name or empty> <local-path>
+  echo "[obsidian-headless] One-shot sync: $2"
+  run_child su-exec "${PUID}:${PGID}" ob sync --path "$2" || _sync_rc=1
+}
+
 if [ "$SYNC_ONESHOT" = "true" ]; then
-  _rc=0
-  while IFS= read -r _vpath; do
-    [ -z "$_vpath" ] && continue
-    echo "[obsidian-headless] One-shot sync: $_vpath"
-    su-exec "${PUID}:${PGID}" ob sync --path "$_vpath" || _rc=1
-  done <<EOF
-$VAULT_PATHS
-EOF
-  if [ "$_rc" -eq 0 ]; then
+  _sync_rc=0
+  each_vault _sync_once
+  if [ "$_sync_rc" -eq 0 ]; then
     echo "[obsidian-headless] One-shot sync complete."
   else
     echo "[obsidian-headless] One-shot sync finished with errors." >&2
   fi
-  exit "$_rc"
+  exit "$_sync_rc"
 fi
 
 # ---------------------------------------------------------------------------
 # Continuous sync.
 # Single vault: exec directly (no wrapper shell, clean signal handling).
-# Multiple vaults: one child per vault; if any dies, stop the rest and exit
+# Multiple vaults: one child per vault; if any exits, stop the rest and exit
 # non-zero so the restart policy restarts the container.
 # ---------------------------------------------------------------------------
-_count=$(printf '%s' "$VAULT_PATHS" | grep -c .)
+_become_sync() {
+  # _become_sync <vault-name or empty> <local-path>
+  supervisor_end
+  exec su-exec "${PUID}:${PGID}" ob sync --continuous --path "$2"
+}
 
-if [ "$_count" -le 1 ]; then
-  _vpath=$(printf '%s' "$VAULT_PATHS" | head -n1)
+_start_sync() {
+  # _start_sync <vault-name or empty> <local-path>
+  keep_running su-exec "${PUID}:${PGID}" ob sync --continuous --path "$2"
+}
+
+if [ "$VAULT_COUNT" -eq 1 ]; then
   echo "[obsidian-headless] Starting continuous sync..."
-  exec su-exec "${PUID}:${PGID}" ob sync --continuous --path "${_vpath:-$VAULT_PATH}"
+  each_vault _become_sync
 fi
 
-echo "[obsidian-headless] Starting continuous sync for ${_count} vaults..."
-PIDS=""
-while IFS= read -r _vpath; do
-  [ -z "$_vpath" ] && continue
-  su-exec "${PUID}:${PGID}" ob sync --continuous --path "$_vpath" &
-  PIDS="$PIDS $!"
-done <<EOF
-$VAULT_PATHS
-EOF
-
-_shutdown() {
-  echo "[obsidian-headless] Stopping sync processes..."
-  kill $PIDS 2>/dev/null || true
-  wait
-  exit 0
-}
-trap _shutdown TERM INT
-
-while :; do
-  for _pid in $PIDS; do
-    if ! kill -0 "$_pid" 2>/dev/null; then
-      echo "[obsidian-headless] ERROR: a sync process exited — stopping container for restart." >&2
-      kill $PIDS 2>/dev/null || true
-      wait
-      exit 1
-    fi
-  done
-  sleep 5
-done
+echo "[obsidian-headless] Starting continuous sync for ${VAULT_COUNT} vaults..."
+each_vault _start_sync
+supervise

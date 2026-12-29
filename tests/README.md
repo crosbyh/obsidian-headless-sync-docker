@@ -36,10 +36,11 @@ test('exits non-zero when setup fails', async (t) => {
 });
 ```
 
-- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, and `ob sync --continuous` runs until SIGTERM or SIGINT.
+- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, and `ob sync --continuous` runs until SIGTERM or SIGINT. A rule with `runs: true` makes any call do that, then take `stopsAfter` ms to finish and end with `exit`; `box.stopped()` lists the calls that got that far.
+- `box.signalAtStart(text, 'TERM')` signals the entrypoint the moment it starts a command containing `text`. Set `box.stdin` to a file to use it as standard input.
 - `box.entrypoint(env, args)` and `box.healthcheck(env)` return at once with `pid`, `kill(signal)` and a `done` promise. The host environment is not inherited; pass `undefined` to unset a default.
 - `box.argvs('sync-config')` lists calls with argument boundaries intact. `box.calls()` adds the environment, user and pid. `box.settings(vaultPath)` merges `sync-config` options, however many calls carried them.
-- `box.signals()` lists signals the syncs received, and `box.processes()` lists anything still running.
+- `box.signals()` lists signals running `ob` calls received, and `box.processes()` lists anything still running.
 
 The healthcheck's `pgrep` only sees processes from its own sandbox, so an `ob sync` running on your machine does not affect the results.
 

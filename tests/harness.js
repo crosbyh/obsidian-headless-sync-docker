@@ -42,6 +42,7 @@ class Sandbox {
     this.runtimeHome = path.join(this.dir, 'home');
     this.config = path.join(this.dir, 'config');
     this.rules = [];
+    this.stdin = undefined; // a file to give the scripts as standard input
 
     // PATH is the stubs, then BusyBox, then node (which the scripts also use).
     this.bin = path.join(this.dir, 'bin');
@@ -81,8 +82,9 @@ class Sandbox {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
-  // Decide how matching `ob` calls end: { when: [words], stdout, stderr, exit }.
-  // Earlier rules win. Without a rule, `ob` succeeds silently and
+  // Decide how matching `ob` calls end: { when: [words], stdout, stderr, exit },
+  // or with `runs: true`, that they run until SIGTERM or SIGINT and then take
+  // `stopsAfter` ms to finish. Earlier rules win. Without a rule, `ob` succeeds silently and
   // `ob sync --continuous` runs until SIGTERM or SIGINT.
   ob(rule) {
     this.rules.push(rule);
@@ -96,6 +98,16 @@ class Sandbox {
   // Make `ob sync-status` fail as it does for a path with no configuration.
   unconfigured(vaultPath = this.vault) {
     this.ob({ when: ['sync-status', vaultPath], exit: 3, stderr: `No sync configuration found for ${vaultPath}\n` });
+  }
+
+  // Send the entrypoint `signal` ('TERM', 'INT') the moment it starts the first
+  // command containing `text`, for signals that must land between two steps.
+  signalAtStart(text, signal) {
+    this.file('signal-at-start', `${signal} ${text}\n`);
+  }
+
+  signalSent() {
+    return !fs.existsSync(path.join(this.dir, 'signal-at-start'));
   }
 
   file(name, content) {
@@ -131,11 +143,13 @@ class Sandbox {
   // undefined is left unset.
   #spawn(command, args, env = {}) {
     fs.writeFileSync(path.join(this.dir, 'ob-rules.json'), JSON.stringify(this.rules));
+    const stdin = this.stdin ? fs.openSync(this.stdin, 'r') : 'ignore';
     const child = spawn(command, args, {
       cwd: this.dir,
       env: { ...this.env, ...env },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [stdin, 'pipe', 'pipe'],
     });
+    if (this.stdin) fs.closeSync(stdin);
     const run = { pid: child.pid, stdout: '', stderr: '', kill: (signal) => child.kill(signal) };
     child.stdout.on('data', (data) => (run.stdout += data));
     child.stderr.on('data', (data) => (run.stderr += data));
@@ -158,7 +172,7 @@ class Sandbox {
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
   }
 
-  // `ob` calls so far, oldest first: { argv, env, user, pid }.
+  // `ob` calls so far, oldest first: { argv, env, user, stdin, pid }.
   calls(subcommand) {
     const calls = this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.argv);
     return subcommand ? calls.filter((call) => call.argv[0] === subcommand) : calls;
@@ -181,9 +195,14 @@ class Sandbox {
     return settings;
   }
 
-  // Signals received by continuous syncs: { signal, pid }.
+  // Signals received by running `ob` calls: { signal, pid }.
   signals() {
     return this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.signal);
+  }
+
+  // Pids of `ob` calls that finished in their own time after a signal.
+  stopped() {
+    return this.#log('ob.log').map((line) => JSON.parse(line)).filter((entry) => entry.stopped).map(({ pid }) => pid);
   }
 
   // Privilege drops so far, as "<uid:gid> <caller's HOME>".
