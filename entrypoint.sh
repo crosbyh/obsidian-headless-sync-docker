@@ -143,32 +143,52 @@ _setup_vault() {
   fi
 }
 
+_config_dir_changed() {
+  # _config_dir_changed <local-path> <config-dir>
+  # True when the vault at <local-path> is saved with a different config
+  # directory. False when ob cannot tell: ob sync-config reports what is wrong.
+  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$_status" | DIR_WANT="$2" node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const dir = JSON.parse(s).configDir;
+      process.exit(dir && dir !== process.env.DIR_WANT ? 0 : 1);
+    });' 2>/dev/null
+}
+
 _apply_config() {
   # _apply_config <vault-name or empty> <local-path>
   _name="$1"; _path="$2"
 
-  # One call for everything: ob saves nothing unless every value is valid.
-  set -- ob sync-config --path "$_path" --device-name "$DEVICE_NAME"
-  if [ -n "$CONFLICT_STRATEGY" ]; then
-    set -- "$@" --conflict-strategy "$CONFLICT_STRATEGY"
-  fi
-  if [ -n "$EXCLUDED_FOLDERS" ]; then
-    set -- "$@" --excluded-folders "$EXCLUDED_FOLDERS"
-  fi
-  if [ -n "$FILE_TYPES" ]; then
-    set -- "$@" --file-types "$FILE_TYPES"
-  fi
-  if [ -n "$SYNC_MODE" ]; then
-    set -- "$@" --mode "$SYNC_MODE"
-  fi
-  if [ -n "$SYNC_CONFIGS" ]; then
-    set -- "$@" --configs "$SYNC_CONFIGS"
-  fi
-  if [ -n "$CONFIG_DIR" ]; then
-    set -- "$@" --config-dir "$CONFIG_DIR"
-  fi
+  # The environment is the source of truth, so every setting is always sent: an
+  # empty one with the value ob takes as its default. ob rejects "" for the
+  # conflict strategy and mode; for the filters it means no filter.
+  #
+  # ob queues only the server files a changed filter newly allows, so repeating
+  # the same values queues nothing.
+  #
+  # ob saves its config.json only if every value is valid. A filter accepted
+  # before a later value is rejected may already have queued files in state.db,
+  # but ob sync skips queued files that the saved filters do not allow.
+  _config_dir="${CONFIG_DIR:-.obsidian}"
   _rc=0
-  su-exec "${PUID}:${PGID}" "$@" || _rc=$?
+
+  # ob does not queue the server files a new config directory allows, and a
+  # two-way sync then takes the ones missing locally for deletions and deletes
+  # them from the server. Move with config syncing off: turning it back on
+  # below queues them.
+  if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
+    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+      --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
+  fi
+
+  [ "$_rc" -ne 0 ] || su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+    --device-name "$DEVICE_NAME" \
+    --conflict-strategy "${CONFLICT_STRATEGY:-merge}" \
+    --excluded-folders "$EXCLUDED_FOLDERS" \
+    --file-types "$FILE_TYPES" \
+    --mode "${SYNC_MODE:-bidirectional}" \
+    --configs "$SYNC_CONFIGS" \
+    --config-dir "$_config_dir" || _rc=$?
   if [ "$_rc" -eq 0 ]; then
     return 0
   fi

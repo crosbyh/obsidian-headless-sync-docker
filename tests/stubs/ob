@@ -2,10 +2,14 @@
 // Stub `ob`. Logs each call as a JSON line, then behaves as the test asked.
 // Like the real CLI it is a node script, so its command line reads
 // "node .../ob sync ..." and the healthcheck's process match works on it.
+//
+// With REAL_OB set, calls no rule matches go to that real CLI instead, except
+// `sync` and `sync-setup`, which need an account.
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
-const { SANDBOX, SU_EXEC_USER, ...env } = process.env;
+const { SANDBOX, SU_EXEC_USER, REAL_OB, ...env } = process.env;
 const argv = process.argv.slice(2);
 const record = (entry) =>
   fs.appendFileSync(path.join(SANDBOX, 'ob.log'), JSON.stringify({ ...entry, pid: process.pid }) + '\n');
@@ -28,7 +32,11 @@ if (continuous) {
 }
 record({ argv, env, user: SU_EXEC_USER });
 
-if (!continuous) {
+if (REAL_OB && !rule && !['sync', 'sync-setup'].includes(argv[0])) {
+  const { status, error } = spawnSync(REAL_OB, argv, { env, stdio: 'inherit' });
+  if (error) throw error;
+  process.exitCode = status ?? 1;
+} else if (!continuous) {
   if (rule?.stdout) fs.writeSync(1, rule.stdout);
   if (rule?.stderr) fs.writeSync(2, rule.stderr);
   process.exitCode = rule?.exit ?? 0;

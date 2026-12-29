@@ -128,6 +128,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The startup script relies on how this ob version resets settings and
+      # queues downloads, which the stub in the test job cannot show. Runs on
+      # every trigger, before the push. REAL_OB makes a missing ob an error.
+      - name: Test startup against the obsidian-headless version being built
+        run: |
+          docker run --rm --init --network none --user node \
+            --env REQUIRE_BUSYBOX=1 --env REAL_OB=/usr/local/bin/ob \
+            --volume "$PWD:/repo:ro" --workdir /repo --entrypoint sh \
+            obsidian-headless-sync:scan -c 'node --test tests/contract/*.test.js'
+
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.35.0
         with:
