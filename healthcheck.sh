@@ -10,7 +10,7 @@ VAULT_PATH="${VAULT_PATH:-/vault}"
 # su-exec resets HOME, so CLI state is addressed via XDG_CONFIG_HOME (set as
 # image ENV; defaulted here for safety — must match the entrypoint).
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/config}"
-export HOME="/run/obsidian-home"
+export HOME="${RUNTIME_HOME:-/run/obsidian-home}"
 
 # Resolve token from a secrets file if the _FILE convention is used
 if [ -z "${OBSIDIAN_AUTH_TOKEN:-}" ] && [ -n "${OBSIDIAN_AUTH_TOKEN_FILE:-}" ] && [ -r "$OBSIDIAN_AUTH_TOKEN_FILE" ]; then

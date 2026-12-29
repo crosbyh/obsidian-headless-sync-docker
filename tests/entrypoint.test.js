@@ -1,0 +1,274 @@
+'use strict';
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { Sandbox, USER } = require('./harness.js');
+
+const ONESHOT = { SYNC_ONESHOT: 'true' };
+
+describe('entrypoint, single vault', { concurrency: true }, () => {
+  test('sets up an unconfigured vault, then syncs it', async (t) => {
+    const box = new Sandbox(t);
+    box.unconfigured();
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'My Notes', VAULT_PASSWORD: 'p$ss word' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), [
+      ['sync-setup', '--vault', 'My Notes', '--path', box.vault, '--password', 'p$ss word'],
+    ]);
+    assert.deepEqual(box.argvs('sync'), [['sync', '--path', box.vault]]);
+  });
+
+  for (const [how, name] of [['name', 'My Notes'], ['id', 'abc123']]) {
+    test(`skips setup when the vault is already configured, matched by ${how}`, async (t) => {
+      const box = new Sandbox(t);
+      box.configured('My Notes', box.vault, 'abc123');
+      const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: name }).done;
+
+      assert.equal(code, 0, stderr);
+      assert.deepEqual(box.argvs('sync-setup'), []);
+      assert.deepEqual(box.argvs('sync'), [['sync', '--path', box.vault]]);
+    });
+  }
+
+  test('sets up again when the path is configured for a different vault', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Old Vault');
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'New Vault' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), [['sync-setup', '--vault', 'New Vault', '--path', box.vault]]);
+  });
+
+  test('exits non-zero without syncing when setup fails', async (t) => {
+    const box = new Sandbox(t);
+    box.unconfigured();
+    box.ob({ when: ['sync-setup'], exit: 1, stderr: 'Vault not found\n' });
+    const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Typo' }).done;
+
+    assert.equal(code, 1);
+    assert.match(stderr, /Vault not found/);
+    assert.match(stderr, /sync-setup failed for vault 'Typo'/);
+    assert.deepEqual(box.argvs('sync'), []);
+  });
+
+  test('applies the settings given in the environment before syncing', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Notes');
+    const { code, stderr } = await box.entrypoint({
+      ...ONESHOT,
+      VAULT_NAME: 'Notes',
+      DEVICE_NAME: 'my server',
+      CONFLICT_STRATEGY: 'conflict',
+      EXCLUDED_FOLDERS: 'Big Files,tmp',
+      FILE_TYPES: 'image,pdf',
+      SYNC_MODE: 'pull-only',
+      SYNC_CONFIGS: 'app,hotkey',
+      CONFIG_DIR: '.obsidian-server',
+    }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.settings(box.vault), {
+      '--device-name': 'my server',
+      '--conflict-strategy': 'conflict',
+      '--excluded-folders': 'Big Files,tmp',
+      '--file-types': 'image,pdf',
+      '--mode': 'pull-only',
+      '--configs': 'app,hotkey',
+      '--config-dir': '.obsidian-server',
+    });
+    assert.equal(box.calls().at(-1).argv[0], 'sync');
+  });
+
+  test('names the device obsidian-docker by default', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Notes');
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.equal(box.settings(box.vault)['--device-name'], 'obsidian-docker');
+  });
+
+  test('runs ob as PUID:PGID with the token and persistent state path', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Notes');
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
+
+    assert.equal(code, 0, stderr);
+    const [sync] = box.calls('sync');
+    assert.equal(sync.user, USER);
+    assert.equal(sync.env.OBSIDIAN_AUTH_TOKEN, 'test-token');
+    assert.equal(sync.env.XDG_CONFIG_HOME, box.config);
+  });
+
+  test('continuous sync replaces the shell and stops cleanly on SIGTERM', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Notes');
+    const run = box.entrypoint({ VAULT_NAME: 'Notes' });
+    await box.until(() => box.calls('sync').length, 'the sync to start');
+
+    const [sync] = box.calls('sync');
+    assert.deepEqual(sync.argv, ['sync', '--continuous', '--path', box.vault]);
+    assert.equal(sync.pid, run.pid);
+
+    run.kill('SIGTERM');
+    assert.equal((await run.done).code, 0);
+    assert.deepEqual(box.signals(), [{ signal: 'SIGTERM', pid: sync.pid }]);
+  });
+
+  test('exits non-zero when a one-shot sync fails', async (t) => {
+    const box = new Sandbox(t);
+    box.configured('Notes');
+    box.ob({ when: ['sync'], exit: 4 });
+    const { code } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
+
+    assert.equal(code, 1);
+  });
+
+  test('exits non-zero without a token', async (t) => {
+    const box = new Sandbox(t);
+    const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', OBSIDIAN_AUTH_TOKEN: undefined }).done;
+
+    assert.equal(code, 1);
+    assert.match(stderr, /OBSIDIAN_AUTH_TOKEN is not set/);
+    assert.deepEqual(box.calls(), []);
+  });
+});
+
+describe('entrypoint, multiple vaults', { concurrency: true }, () => {
+  const VAULTS = { VAULT_NAME_1: 'My Notes', VAULT_NAME_2: 'Work' };
+
+  test('one-shot sets up only the unconfigured vault and syncs both', async (t) => {
+    const box = new Sandbox(t);
+    const [notes, work] = [path.join(box.vault, 'My Notes'), path.join(box.vault, 'Work')];
+    box.configured('My Notes', notes);
+    box.unconfigured(work);
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, ...VAULTS, VAULT_PASSWORD_2: 'secret' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), [
+      ['sync-setup', '--vault', 'Work', '--path', work, '--password', 'secret'],
+    ]);
+    assert.deepEqual(box.argvs('sync'), [['sync', '--path', notes], ['sync', '--path', work]]);
+    assert.equal(box.settings(notes)['--device-name'], 'obsidian-docker');
+    assert.equal(box.settings(work)['--device-name'], 'obsidian-docker');
+  });
+
+  test('one-shot still syncs the remaining vaults when one fails, then exits non-zero', async (t) => {
+    const box = new Sandbox(t);
+    const [notes, work] = [path.join(box.vault, 'My Notes'), path.join(box.vault, 'Work')];
+    box.ob({ when: ['sync', notes], exit: 1 });
+    const { code } = await box.entrypoint({ ...ONESHOT, ...VAULTS }).done;
+
+    assert.equal(code, 1);
+    assert.deepEqual(box.argvs('sync'), [['sync', '--path', notes], ['sync', '--path', work]]);
+  });
+
+  test('continuous sync runs one process per vault and stops them all on SIGTERM', async (t) => {
+    const box = new Sandbox(t);
+    const run = box.entrypoint(VAULTS);
+    await box.until(() => box.calls('sync').length === 2, 'both syncs to start');
+    // Started in the background, so in either order.
+    assert.deepEqual(box.argvs('sync').sort(), [
+      ['sync', '--continuous', '--path', path.join(box.vault, 'My Notes')],
+      ['sync', '--continuous', '--path', path.join(box.vault, 'Work')],
+    ]);
+
+    run.kill('SIGTERM');
+    assert.equal((await run.done).code, 0);
+    assert.deepEqual(box.signals().map((s) => s.signal), ['SIGTERM', 'SIGTERM']);
+    assert.deepEqual(box.processes(), []);
+  });
+
+  test('exits non-zero and stops the other vaults when one sync process dies', async (t) => {
+    const box = new Sandbox(t);
+    const run = box.entrypoint(VAULTS);
+    await box.until(() => box.calls('sync').length === 2, 'both syncs to start');
+    const [victim, survivor] = box.calls('sync');
+    process.kill(victim.pid, 'SIGKILL');
+
+    assert.equal((await run.done).code, 1);
+    assert.deepEqual(box.signals(), [{ signal: 'SIGTERM', pid: survivor.pid }]);
+    assert.deepEqual(box.processes(), []);
+  });
+});
+
+describe('entrypoint, secrets from files', { concurrency: true }, () => {
+  test('reads the token and vault password from _FILE variables', async (t) => {
+    const box = new Sandbox(t);
+    box.unconfigured();
+    const { code, stderr } = await box.entrypoint({
+      ...ONESHOT,
+      VAULT_NAME: 'Notes',
+      OBSIDIAN_AUTH_TOKEN: undefined,
+      OBSIDIAN_AUTH_TOKEN_FILE: box.file('token', 'token-from-file\n'),
+      VAULT_PASSWORD_FILE: box.file('password', 'pass word$1\n'),
+    }).done;
+
+    assert.equal(code, 0, stderr);
+    const [setup] = box.calls('sync-setup');
+    assert.deepEqual(setup.argv.slice(-2), ['--password', 'pass word$1']);
+    assert.equal(setup.env.OBSIDIAN_AUTH_TOKEN, 'token-from-file');
+  });
+
+  test('reads a numbered vault password from its _FILE variable', async (t) => {
+    const box = new Sandbox(t);
+    box.unconfigured(path.join(box.vault, 'Notes'));
+    const { code, stderr } = await box.entrypoint({
+      ...ONESHOT,
+      VAULT_NAME_1: 'Notes',
+      VAULT_PASSWORD_1_FILE: box.file('password', 'from-file\n'),
+    }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup')[0].slice(-2), ['--password', 'from-file']);
+  });
+
+  for (const [name, vault] of [
+    ['OBSIDIAN_AUTH_TOKEN', { VAULT_NAME: 'Notes' }],
+    ['VAULT_PASSWORD', { VAULT_NAME: 'Notes' }],
+    ['VAULT_PASSWORD_1', { VAULT_NAME_1: 'Notes' }],
+  ]) {
+    test(`exits non-zero when both ${name} and ${name}_FILE are set`, async (t) => {
+      const box = new Sandbox(t);
+      const env = { ...vault, [name]: 'direct', [`${name}_FILE`]: box.file('secret', 'from-file') };
+      const { code, stderr } = await box.entrypoint(env).done;
+
+      assert.equal(code, 1);
+      assert.match(stderr, new RegExp(`both ${name} and ${name}_FILE are set`));
+      assert.deepEqual(box.calls(), []);
+    });
+  }
+
+  test('exits non-zero when a secret file cannot be read', async (t) => {
+    const box = new Sandbox(t);
+    const missing = path.join(box.dir, 'missing');
+    const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', VAULT_PASSWORD_FILE: missing }).done;
+
+    assert.equal(code, 1);
+    assert.ok(stderr.includes(`VAULT_PASSWORD_FILE points to an unreadable file: ${missing}`), stderr);
+    assert.deepEqual(box.calls(), []);
+  });
+});
+
+describe('entrypoint, commands', { concurrency: true }, () => {
+  test('passes ob arguments through unchanged and returns its exit code', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-config'], exit: 7 });
+    const args = ['sync-config', '--path', 'a b', '--excluded-folders', ''];
+    const { code } = await box.entrypoint({ OBSIDIAN_AUTH_TOKEN: undefined }, ['ob', ...args]).done;
+
+    assert.equal(code, 7);
+    assert.deepEqual(box.argvs(), [args]);
+  });
+
+  test('uses the production home and state paths when nothing overrides them', async (t) => {
+    const box = new Sandbox(t);
+    // An arbitrary command is run without creating any directories first.
+    const env = { RUNTIME_HOME: undefined, XDG_CONFIG_HOME: undefined };
+    const run = box.entrypoint(env, ['sh', '-c', 'echo "$XDG_CONFIG_HOME"']);
+
+    assert.equal((await run.done).stdout, '/data/config\n');
+    assert.deepEqual(box.privilegeDrops(), [`${USER} /run/obsidian-home`]);
+  });
+});
