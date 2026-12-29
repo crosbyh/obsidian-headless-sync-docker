@@ -81,6 +81,47 @@ describe('entrypoint, single vault', { concurrency: true }, () => {
     assert.equal(box.calls().at(-1).argv[0], 'sync');
   });
 
+  for (const [how, value] of [['unset', undefined], ['empty', '']]) {
+    test(`returns ${how} settings to their defaults before syncing`, async (t) => {
+      const box = new Sandbox(t);
+      box.configured('Notes');
+      const { code, stderr } = await box.entrypoint({
+        ...ONESHOT,
+        VAULT_NAME: 'Notes',
+        CONFLICT_STRATEGY: value,
+        EXCLUDED_FOLDERS: value,
+        FILE_TYPES: value,
+        SYNC_MODE: value,
+        SYNC_CONFIGS: value,
+        CONFIG_DIR: value,
+      }).done;
+
+      assert.equal(code, 0, stderr);
+      assert.deepEqual(box.settings(box.vault), {
+        '--device-name': 'obsidian-docker',
+        '--conflict-strategy': 'merge',
+        '--excluded-folders': '',
+        '--file-types': '',
+        '--mode': 'bidirectional',
+        '--configs': '',
+        '--config-dir': '.obsidian',
+      });
+      assert.equal(box.calls().at(-1).argv[0], 'sync');
+    });
+  }
+
+  test('exits non-zero without syncing when ob rejects a changed config directory', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-status'], stdout: JSON.stringify({ vaultName: 'Notes', configDir: '.obsidian' }) });
+    box.ob({ when: ['sync-config', 'config'], exit: 1, stderr: 'Invalid config directory: "config"\n' });
+    const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', SYNC_CONFIGS: 'app', CONFIG_DIR: 'config' }).done;
+
+    assert.equal(code, 1);
+    assert.equal(stderr.match(/Invalid config directory: "config"/g)?.length, 1, stderr);
+    assert.match(stderr, /ERROR: .*settings for vault 'Notes'/);
+    assert.deepEqual(box.argvs('sync'), []);
+  });
+
   for (const [how, env] of [
     ['continuous', {}],
     ['one-shot', ONESHOT],

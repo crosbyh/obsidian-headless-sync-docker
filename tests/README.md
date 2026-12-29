@@ -1,12 +1,23 @@
 # Startup tests
 
 ```bash
-node --test tests/*.test.js
+node --test tests/*.test.js tests/contract/*.test.js
 ```
 
 The tests run `entrypoint.sh` and `healthcheck.sh` as real processes and check what is visible from outside: the `ob` commands issued, output, exit codes and which processes survive. They need Linux and Node 22+, nothing else. With `busybox` installed they use its shell and utilities, as the image does; without it they warn and use the system `sh`. Set `REQUIRE_BUSYBOX=1` (as CI does) to fail instead.
 
 CI runs them in the Dockerfile's base image before anything is built or pushed.
+
+## Contract tests
+
+`tests/contract` runs the entrypoint with a real `ob`, to check what a stub cannot show: which values reset a setting, and which server files a changed setting queues for download. It works offline from a handmade `config.json` and a seeded `state.db`; only `ob sync` and `ob sync-setup` are stubbed. It needs Node 22.13+ and the path of an installed `ob`, and is skipped without one:
+
+```bash
+npm install --prefix /tmp/ob obsidian-headless@0.0.14
+REAL_OB=/tmp/ob/node_modules/.bin/ob node --test tests/contract/*.test.js
+```
+
+CI runs them in the image it has just built, before pushing it, so a new `ob` version that behaves differently is not published. A `REAL_OB` that does not exist is an error, not a skip.
 
 ## Adding a test
 

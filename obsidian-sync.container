@@ -53,6 +53,13 @@ HealthRetries=3
 #   VAULT_PASSWORD_FILE=        (alternative to VAULT_PASSWORD)
 #   VAULT_NAME_1= VAULT_NAME_2= (multi-vault; each syncs to a subdirectory of the volume)
 #
+# The Environment= lines below override this file, even when blank. To set one of
+# those variables, edit its line below, or delete the line and set it here.
+#
+# DEVICE_NAME to CONFIG_DIR are applied on every start. An empty or missing one
+# returns to its default, replacing anything set by hand with `ob sync-config`.
+# See "Sync settings" in the README before clearing one.
+#
 # %E expands to ~/.config for user services, /etc/xdg for system services.
 EnvironmentFile=%E/obsidian-sync/obsidian-sync.env
 

@@ -74,7 +74,7 @@ See [Environment Variables](#environment-variables) for all options.
 docker compose up -d
 ```
 
-On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; optional settings such as `SYNC_CONFIGS` and `FILE_TYPES` are still re-applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
+On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
 
 Watch logs:
 
@@ -102,12 +102,22 @@ docker compose logs -f
 | `VAULT_PATH` | No | `/vault` | In-container mount path (advanced) |
 | `DEVICE_NAME` | No | `obsidian-docker` | Label shown in Obsidian Sync history |
 | `CONFLICT_STRATEGY` | No | `merge` | `merge` or `conflict` |
-| `EXCLUDED_FOLDERS` | No | — | Comma-separated vault folders to skip |
-| `FILE_TYPES` | No | — | Extra types to sync: `image,audio,video,pdf,unsupported` |
+| `EXCLUDED_FOLDERS` | No | none | Comma-separated vault folders to skip |
+| `FILE_TYPES` | No | `image,audio,video,pdf` | Attachment types to sync: `image,audio,video,pdf,unsupported`. A list replaces the default |
 | `SYNC_MODE` | No | `bidirectional` | `bidirectional`, `pull-only` (download only, ignore local changes), or `mirror-remote` (download only, revert local changes) |
-| `SYNC_CONFIGS` | No | — | Config categories to sync: `app,appearance,appearance-data,hotkey,core-plugin,core-plugin-data,community-plugin,community-plugin-data` |
+| `SYNC_CONFIGS` | No | none (config syncing off) | Config categories to sync: `app,appearance,appearance-data,hotkey,core-plugin,core-plugin-data,community-plugin,community-plugin-data` |
 | `CONFIG_DIR` | No | `.obsidian` | Vault config directory name |
 | `GHCR_REPO` | No | — | Override image repository when self-building |
+
+### Sync settings
+
+The environment controls `DEVICE_NAME`, `CONFLICT_STRATEGY`, `EXCLUDED_FOLDERS`, `FILE_TYPES`, `SYNC_MODE`, `SYNC_CONFIGS` and `CONFIG_DIR`. They are applied to every vault on each start, and one that is unset or empty goes back to the default above.
+
+> **⚠️ Before you upgrade or remove a setting:**
+>
+> - **Changes made by hand with `ob sync-config` are reset on the next start.** Set them in the environment instead.
+> - **Clearing or loosening a filter can overwrite local edits.** When `EXCLUDED_FOLDERS`, `FILE_TYPES` or `SYNC_CONFIGS` starts allowing more files, `ob` queues those files for download from the server, which could replace edits you made to the local copies. The same applies to synced config files when `CONFIG_DIR` changes. Back up local copies you have edited first. Restarting with unchanged settings queues nothing.
+> - **Removing `SYNC_MODE` turns on two-way sync.** After `pull-only`, local changes and deletions that were being ignored can then be sent to the server.
 
 ---
 
@@ -311,7 +321,7 @@ OBSIDIAN_AUTH_TOKEN=<token from get-token>
 VAULT_NAME=My Vault
 ```
 
-Optional keys (defaults are set in the unit file):
+Optional keys. The `Environment=` lines in the unit file override this file, even when blank, so a [sync setting](#sync-settings) given only here is reset to its default. Edit its line in the unit file, or delete the line and set it here:
 
 ```env
 VAULT_PASSWORD=
@@ -355,7 +365,7 @@ The unit also sets `Pull=newer`, so it will fetch a newer image from ghcr.io eac
 
 ### File ownership
 
-The unit defaults to `PUID=0` / `PGID=0`, which is correct for rootless Podman — container root maps to your host user. For system-wide (root) Podman, override these in the env file with the UID/GID of the vault owner.
+The unit defaults to `PUID=0` / `PGID=0`, which is correct for rootless Podman — container root maps to your host user. For system-wide (root) Podman, change those lines in the unit file to the UID/GID of the vault owner.
 
 ### Vault location
 
@@ -420,10 +430,10 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 ## Running the Tests
 
 ```bash
-node --test tests/*.test.js
+node --test tests/*.test.js tests/contract/*.test.js
 ```
 
-This runs the real startup and healthcheck scripts against a stub `ob`. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image. See [tests/README.md](tests/README.md) for how to add a test.
+This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 
