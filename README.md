@@ -323,7 +323,7 @@ OBSIDIAN_AUTH_TOKEN=<token from get-token>
 VAULT_NAME=My Vault
 ```
 
-Optional keys. The `Environment=` lines in the unit file override this file, even when blank, so a [sync setting](#sync-settings) given only here is reset to its default. Edit its line in the unit file, or delete the line and set it here:
+Optional keys. The unit file sets `PUID`, `PGID`, `VAULT_PATH`, `DEVICE_NAME` and `CONFLICT_STRATEGY` in `Environment=` lines, which override this file. To change one of those, edit its line in the unit file, or delete the line and set it here:
 
 ```env
 VAULT_PASSWORD=
