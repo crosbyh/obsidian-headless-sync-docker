@@ -77,7 +77,59 @@ describe('entrypoint, single vault', { concurrency: true }, () => {
       '--configs': 'app,hotkey',
       '--config-dir': '.obsidian-server',
     });
+    assert.equal(box.calls('sync-config').length, 1);
     assert.equal(box.calls().at(-1).argv[0], 'sync');
+  });
+
+  for (const [how, env] of [
+    ['continuous', {}],
+    ['one-shot', ONESHOT],
+  ]) {
+    test(`exits non-zero without syncing when ob rejects a setting, ${how}`, async (t) => {
+      const box = new Sandbox(t);
+      box.configured('My Notes');
+      box.ob({ when: ['sync-config', 'pull_only'], exit: 1, stderr: 'Invalid sync mode: pull_only\n' });
+      const { code, stderr } = await box.entrypoint({ ...env, VAULT_NAME: 'My Notes', SYNC_MODE: 'pull_only' }).done;
+
+      assert.equal(code, 1);
+      assert.match(stderr, /Invalid sync mode: pull_only/);
+      assert.match(stderr, /ERROR: .*settings for vault 'My Notes'/);
+      assert.deepEqual(box.argvs('sync'), []);
+    });
+  }
+
+  test('without VAULT_NAME, syncs a vault that is already configured', async (t) => {
+    const box = new Sandbox(t);
+    const { code, stderr } = await box.entrypoint(ONESHOT).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), []);
+    assert.deepEqual(box.argvs('sync'), [['sync', '--path', box.vault]]);
+  });
+
+  test('without VAULT_NAME, asks for it when no vault has been configured', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-config'], exit: 3, stderr: `No sync configuration found for ${box.vault}\n` });
+    const { code, stderr } = await box.entrypoint().done;
+
+    assert.equal(code, 1);
+    assert.match(stderr, /No sync configuration found/);
+    assert.match(stderr, /ERROR: no vault has been configured .*VAULT_NAME is not set/);
+    assert.match(stderr, /Set VAULT_NAME/);
+    assert.doesNotMatch(stderr, /could not apply the settings/);
+    assert.deepEqual(box.argvs('sync'), []);
+  });
+
+  test('without VAULT_NAME, a rejected setting is reported against the vault path', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-config'], exit: 1, stderr: 'Invalid conflict strategy: "newest"\n' });
+    const { code, stderr } = await box.entrypoint({ CONFLICT_STRATEGY: 'newest' }).done;
+
+    assert.equal(code, 1);
+    assert.match(stderr, /Invalid conflict strategy: "newest"/);
+    assert.ok(stderr.includes(`could not apply the settings for the vault at ${box.vault}`), stderr);
+    assert.doesNotMatch(stderr, /Set VAULT_NAME/);
+    assert.deepEqual(box.argvs('sync'), []);
   });
 
   test('names the device obsidian-docker by default', async (t) => {
@@ -153,6 +205,21 @@ describe('entrypoint, multiple vaults', { concurrency: true }, () => {
     assert.equal(box.settings(notes)['--device-name'], 'obsidian-docker');
     assert.equal(box.settings(work)['--device-name'], 'obsidian-docker');
   });
+
+  for (const [how, env] of [['continuous', {}], ['one-shot', ONESHOT]]) {
+    test(`names the vault whose setting is rejected and syncs none of them, ${how}`, async (t) => {
+      const box = new Sandbox(t);
+      const work = path.join(box.vault, 'Work');
+      box.ob({ when: ['sync-config', work], exit: 1, stderr: 'Invalid sync mode: "pull_only"\n' });
+      const { code, stderr } = await box.entrypoint({ ...env, ...VAULTS, SYNC_MODE: 'pull_only' }).done;
+
+      assert.equal(code, 1);
+      assert.match(stderr, /Invalid sync mode: "pull_only"/);
+      assert.match(stderr, /ERROR: .*settings for vault 'Work'/);
+      assert.doesNotMatch(stderr, /My Notes/);
+      assert.deepEqual(box.argvs('sync'), []);
+    });
+  }
 
   test('one-shot still syncs the remaining vaults when one fails, then exits non-zero', async (t) => {
     const box = new Sandbox(t);
