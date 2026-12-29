@@ -144,30 +144,49 @@ _setup_vault() {
 }
 
 _apply_config() {
-  # _apply_config <local-path>
-  _path="$1"
+  # _apply_config <vault-name or empty> <local-path>
+  _name="$1"; _path="$2"
 
-  if [ -n "$DEVICE_NAME" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --device-name "$DEVICE_NAME" 2>/dev/null || true
-  fi
+  # One call for everything: ob saves nothing unless every value is valid.
+  set -- ob sync-config --path "$_path" --device-name "$DEVICE_NAME"
   if [ -n "$CONFLICT_STRATEGY" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --conflict-strategy "$CONFLICT_STRATEGY" 2>/dev/null || true
+    set -- "$@" --conflict-strategy "$CONFLICT_STRATEGY"
   fi
   if [ -n "$EXCLUDED_FOLDERS" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --excluded-folders "$EXCLUDED_FOLDERS" 2>/dev/null || true
+    set -- "$@" --excluded-folders "$EXCLUDED_FOLDERS"
   fi
   if [ -n "$FILE_TYPES" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --file-types "$FILE_TYPES" 2>/dev/null || true
+    set -- "$@" --file-types "$FILE_TYPES"
   fi
   if [ -n "$SYNC_MODE" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --mode "$SYNC_MODE" 2>/dev/null || true
+    set -- "$@" --mode "$SYNC_MODE"
   fi
   if [ -n "$SYNC_CONFIGS" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --configs "$SYNC_CONFIGS" 2>/dev/null || true
+    set -- "$@" --configs "$SYNC_CONFIGS"
   fi
   if [ -n "$CONFIG_DIR" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --config-dir "$CONFIG_DIR" 2>/dev/null || true
+    set -- "$@" --config-dir "$CONFIG_DIR"
   fi
+  _rc=0
+  su-exec "${PUID}:${PGID}" "$@" || _rc=$?
+  if [ "$_rc" -eq 0 ]; then
+    return 0
+  fi
+
+  # ob exits 3 when the path has no sync configuration.
+  if [ -z "$_name" ] && [ "$_rc" -eq 3 ]; then
+    echo "[obsidian-headless] ERROR: no vault has been configured at $_path, and VAULT_NAME is not set." >&2
+    echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
+    exit 1
+  fi
+  if [ -n "$_name" ]; then
+    _which="vault '$_name'"
+  else
+    _which="the vault at $_path"
+  fi
+  echo "[obsidian-headless] ERROR: could not apply the settings for $_which — not syncing." >&2
+  echo "[obsidian-headless] Fix what ob reports above, usually an invalid value for a setting, then start the container again." >&2
+  exit 1
 }
 
 # ---------------------------------------------------------------------------
@@ -193,7 +212,7 @@ if [ -n "${VAULT_NAME_1:-}" ]; then
     eval "_vpass=\${VAULT_PASSWORD_${_n}:-}"
     _vpath="${VAULT_PATH}/${_vname}"
     _setup_vault "$_vname" "$_vpass" "$_vpath"
-    _apply_config "$_vpath"
+    _apply_config "$_vname" "$_vpath"
     VAULT_PATHS="${VAULT_PATHS}${_vpath}
 "
     _n=$((_n + 1))
@@ -202,7 +221,7 @@ else
   if [ -n "$VAULT_NAME" ]; then
     _setup_vault "$VAULT_NAME" "$VAULT_PASSWORD" "$VAULT_PATH"
   fi
-  _apply_config "$VAULT_PATH"
+  _apply_config "$VAULT_NAME" "$VAULT_PATH"
   VAULT_PATHS="${VAULT_PATH}
 "
 fi

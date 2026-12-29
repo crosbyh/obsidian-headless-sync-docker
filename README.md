@@ -394,6 +394,13 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 **"Vault not found" error on setup**
 - Confirm the vault name matches exactly (case-sensitive): run `ob sync-list-remote` as shown in Step 2.
 
+**"could not apply the settings for vault ..."**
+- `ob` could not save the optional settings, usually because it rejected one, so the container stopped without syncing. The message from `ob` just above this error gives the reason, for example `Invalid sync mode: "pull_only"` (it should be `pull-only`).
+- Correct it in `.env` using the values under [Environment Variables](#environment-variables), then run `docker compose up -d`. With a restart policy, the container keeps restarting and repeating the error until you do.
+
+**"no vault has been configured at ..., and VAULT_NAME is not set"**
+- `VAULT_NAME` can only be left out once a vault has been set up. Set it in `.env` and run `docker compose up -d`. If you had already set one up, check that the `/data` volume is still mounted.
+
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.
 - If the password contains a `$` character, make sure it's wrapped in single quotes in `.env` (e.g. `VAULT_PASSWORD='pa$sword'`), otherwise Compose's variable interpolation will silently truncate it. Run `docker compose config` and check the resolved `VAULT_PASSWORD` value matches what you expect.
