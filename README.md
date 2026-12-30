@@ -24,7 +24,7 @@ podman run --rm -it ghcr.io/crosbyh/obsidian-headless-sync-docker:latest get-tok
 
 Copy the printed `OBSIDIAN_AUTH_TOKEN` value — you'll need it in step 3.
 
-> **Note:** The token persists until you explicitly log out or revoke it from your Obsidian account. You only need to run this once per machine (or per token rotation).
+> **Note:** The token persists until you explicitly log out or revoke it from your Obsidian account. You only need to run this once per machine, or to [replace the token](#rotating-the-token).
 
 ---
 
@@ -74,7 +74,7 @@ See [Environment Variables](#environment-variables) for all options, or [Multi-V
 docker compose up -d
 ```
 
-On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
+On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config or its encryption key is missing, or `VAULT_NAME` points at a different vault. If the container cannot tell whether a vault is already set up, it stops with an error instead of setting it up again.
 
 Watch logs:
 
@@ -212,15 +212,40 @@ VAULT_PASSWORD_FILE=/run/secrets/vault_password
 
 ---
 
+## Rotating the token
+
+`get-token` always asks you to log in and prints a new token, even when the container already has one, so your existing settings can stay in place:
+
+```bash
+docker compose run --rm obsidian-sync get-token
+```
+
+If Compose cannot start the container, for example because the secret file is missing, use the `docker run` or `podman run` command from [Step 1](#step-1--get-your-auth-token-one-time) instead. It needs no settings.
+
+Then put the new token where the old one was, and recreate the container so it is read:
+
+- **`.env`:** update `OBSIDIAN_AUTH_TOKEN`, then run `docker compose up -d`.
+- **Secret file:** replace the file's contents with the new token, then run `docker compose up -d --force-recreate`. Compose does not notice a changed secret file by itself.
+- **Podman quadlet:** update `obsidian-sync.env`, or replace the Podman secret, then run `systemctl --user restart obsidian-sync`.
+
+If the login fails, no token is printed and the one you have is left alone. `get-token` does not sign out the old token.
+
+---
+
 ## Healthcheck
 
-The image ships a `HEALTHCHECK` that verifies the sync process is alive and `ob sync-status` succeeds for every configured vault (checked every 60s after a 120s start period). Inspect it with:
+The image ships a `HEALTHCHECK` (checked every 60s, with a 120s start period). **Healthy** means that:
+
+- continuous sync (`ob sync --continuous`) is running, so setup and the sync settings have finished; and
+- `ob sync-status` succeeds for every configured vault, so each has a usable local sync configuration.
+
+It does not prove that files are reaching Obsidian Sync. `ob sync-status` only reads local state, so an expired token or a lost connection still looks healthy while the sync process is running. Check the logs for those. Inspect the status with:
 
 ```bash
 docker inspect --format '{{.State.Health.Status}}' obsidian-sync
 ```
 
-The Podman quadlet wires the same check via `HealthCmd=`; add `Notify=healthy` to the unit if you want systemd to consider the service started only after the first passing check. One-shot mode disables the check.
+The Podman quadlet wires the same check via `HealthCmd=`; add `Notify=healthy` to the unit if you want systemd to consider the service started only after the first passing check, once continuous sync is running. In one-shot mode the check always passes.
 
 ---
 
@@ -293,12 +318,37 @@ Or, better, provide it as a Docker secret via `VAULT_PASSWORD_FILE` so it never 
 
 ### Pre-built (recommended)
 
-Images are published to the GitHub Container Registry on every push to `main`, and automatically whenever a new `obsidian-headless` version is released on npm (a daily workflow checks and rebuilds). Version-tagged images (`:0.0.12`, `:0.0`) pin the exact `obsidian-headless` version baked into the image.
+Images are published to the GitHub Container Registry on every push to `main`, and automatically whenever a new `obsidian-headless` version is released on npm (a daily workflow checks and rebuilds).
 
 ```yaml
 # compose.yml already points to:
 image: ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
 ```
+
+A version tag means "this `obsidian-headless` version with the newest scripts", so it can move:
+
+| Tag | Contains | Moves |
+|---|---|---|
+| `:latest` | The newest `obsidian-headless` version | On every push to `main` and every new version |
+| `:0.0.14` | That exact `obsidian-headless` version | On every push to `main` while it is the newest version |
+| `:0.0` | The newest `0.0.x` version | On every push to `main` and every new `0.0.x` version, while `0.0` is the newest series |
+| `:sha-9e608b4` | The build of that commit on `main` | Only if that commit's build is run again |
+
+Once a newer version is released, pushes to `main` no longer update the older version's tag. A maintainer can still rebuild it by hand.
+
+To pin an image that never changes, use its digest instead of a tag. Find the digest of an image you have pulled:
+
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
+```
+
+Then put the whole output in `compose.yml`:
+
+```yaml
+image: ghcr.io/crosbyh/obsidian-headless-sync-docker@sha256:<digest>
+```
+
+A pinned image gets no fixes until you change the digest.
 
 ### Build locally
 
@@ -425,6 +475,17 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 **"no vault has been configured at ..., and VAULT_NAME is not set"**
 - `VAULT_NAME` can only be left out once a vault has been set up. Set it in `.env` and run `docker compose up -d`. If you had already set one up, check that the `/data` volume is still mounted.
 
+**"the encryption key for the vault at ... is missing"**
+- The vault has to be set up again, which needs its name. Set `VAULT_NAME` in `.env`, and `VAULT_PASSWORD` if the vault uses end-to-end encryption, then run `docker compose up -d`.
+
+**"could not tell whether vault ... is already set up"**
+- `ob sync-status` failed unexpectedly or gave an answer that makes no sense, so the container stopped before changing anything. Running setup again could overwrite local edits. What `ob` reported is printed below the error.
+- If the error names a `config.json`, that saved vault config is empty, damaged or unreadable. `ob` treats such a file as if it did not exist, so the container cannot tell which vault it belongs to. Restore it from a backup of the `/data` volume. Without a backup, first copy any local edits you want to keep, because the vault is then set up again and server files may replace them. Then remove the file, using the path from the error:
+  ```bash
+  docker compose run --rm obsidian-sync rm -f /data/config/obsidian-headless/sync/<vault id>/config.json
+  ```
+- Otherwise check that the `/data` volume is mounted, readable and not full, then start the container again.
+
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.
 - If the password contains a `$` character, make sure it's wrapped in single quotes in `.env` (e.g. `VAULT_PASSWORD='pa$sword'`), otherwise Compose's variable interpolation will silently truncate it. Run `docker compose config` and check the resolved `VAULT_PASSWORD` value matches what you expect. The output shows each literal `$` as `$$`.
@@ -437,7 +498,7 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 - The `restart: unless-stopped` policy in `compose.yml` will restart the container automatically.
 
 **Token expired / login required**
-- Re-run the `get-token` step, update `OBSIDIAN_AUTH_TOKEN` in `.env`, and restart: `docker compose up -d`
+- Get a new token and recreate the container: see [Rotating the token](#rotating-the-token).
 
 ---
 
@@ -447,7 +508,7 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 node --test tests/*.test.js tests/contract/*.test.js tests/compose/*.test.js
 ```
 
-This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. The Compose tests need `docker compose`, but no running Docker daemon; leave them out if you don't have it. The rest needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
+This runs the real startup, healthcheck and `get-token` scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. The Compose tests need `docker compose`, but no running Docker daemon; leave them out if you don't have it. The rest needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 

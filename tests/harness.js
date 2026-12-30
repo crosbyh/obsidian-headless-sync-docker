@@ -1,5 +1,5 @@
 'use strict';
-// Runs the real entrypoint.sh and healthcheck.sh as processes, as the current
+// Runs the real entrypoint, healthcheck and get-token as processes, as the current
 // user, with stub `ob`, `su-exec` and `pgrep` on PATH. See tests/README.md.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -10,9 +10,15 @@ const { sandboxProcesses } = require('./process-scope.js');
 
 const REPO = path.dirname(__dirname);
 const STUBS = path.join(__dirname, 'stubs');
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 60_000; // only a backstop: a busy host can be very slow
 // Where the image installs the scripts, to test those instead of the repo's.
 const { INSTALLED_BIN } = process.env;
+// The names the Dockerfile gives the scripts; the others keep their own.
+const INSTALLED_NAMES = {
+  'entrypoint.sh': 'docker-entrypoint',
+  'healthcheck.sh': 'healthcheck',
+  'get-token.sh': 'get-token',
+};
 const USER = `${process.getuid()}:${process.getgid()}`;
 
 function findOnPath(command) {
@@ -51,6 +57,13 @@ class Sandbox {
     this.#link('node', process.execPath);
     for (const stub of fs.readdirSync(STUBS)) this.#link(stub, path.join(STUBS, stub));
 
+    // The repo's scripts, laid out as the image installs them.
+    this.scripts = path.join(this.dir, 'scripts');
+    fs.mkdirSync(this.scripts);
+    for (const script of fs.readdirSync(REPO).filter((name) => name.endsWith('.sh'))) {
+      fs.symlinkSync(path.join(REPO, script), path.join(this.scripts, INSTALLED_NAMES[script] ?? script));
+    }
+
     // Not inherited from the host: only what a container would be given.
     this.env = {
       PATH: busybox ? this.bin : `${this.bin}:${process.env.PATH}`,
@@ -84,8 +97,11 @@ class Sandbox {
 
   // Decide how matching `ob` calls end: { when: [words], stdout, stderr, exit },
   // or with `runs: true`, that they run until SIGTERM or SIGINT and then take
-  // `stopsAfter` ms to finish. Earlier rules win. Without a rule, `ob` succeeds silently and
-  // `ob sync --continuous` runs until SIGTERM or SIGINT.
+  // `stopsAfter` ms to finish, or with `waitsFor: file`, once that file exists.
+  // With `token`, a login saves that token, unless it finds an existing one.
+  // Earlier rules win. Without a rule, `ob` succeeds silently, `ob sync-status
+  // --json` reports some other vault, and `ob sync --continuous` runs until
+  // SIGTERM or SIGINT.
   ob(rule) {
     this.rules.push(rule);
   }
@@ -116,25 +132,48 @@ class Sandbox {
     return file;
   }
 
+  // Save `content` as the config ob keeps for a vault id. Returns the file.
+  savedConfig(vaultId, content) {
+    const file = path.join(this.config, 'obsidian-headless/sync', vaultId, 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    return file;
+  }
+
+  // The token `ob` has saved, or undefined. Given a value, saves that first.
+  savedToken(value) {
+    const file = path.join(this.config, 'obsidian-headless/auth_token');
+    if (value !== undefined) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, value);
+    }
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+  }
+
   entrypoint(env, args = []) {
-    return this.#script('entrypoint.sh', 'docker-entrypoint', args, env);
+    return this.#script('docker-entrypoint', args, env);
   }
 
   healthcheck(env) {
-    return this.#script('healthcheck.sh', 'healthcheck', [], env);
+    return this.#script('healthcheck', [], env);
   }
 
-  #script(source, installed, args, env) {
+  #script(name, args, env) {
     // Run directly, as Docker and Podman do, so its mode and #! line count too.
-    if (INSTALLED_BIN) return this.#spawn(path.join(INSTALLED_BIN, installed), args, env);
+    if (INSTALLED_BIN) return this.#spawn(path.join(INSTALLED_BIN, name), args, env);
     const [command, ...prefix] = busybox ? [busybox, 'sh'] : ['sh'];
-    return this.#spawn(command, [...prefix, path.join(REPO, source), ...args], env);
+    return this.#spawn(command, [...prefix, path.join(this.scripts, name), ...args], env);
   }
 
   // Start a continuous sync without the entrypoint, for the healthcheck to find.
-  async startSync(vaultPath = this.vault) {
-    const run = this.#spawn(path.join(this.bin, 'ob'), ['sync', '--continuous', '--path', vaultPath]);
-    await this.until(() => this.calls('sync').some((call) => call.pid === run.pid), 'the sync process to start');
+  startSync(vaultPath = this.vault) {
+    return this.startOb(['sync', '--continuous', '--path', vaultPath]);
+  }
+
+  // Start any other `ob` command the same way.
+  async startOb(argv) {
+    const run = this.#spawn(path.join(this.bin, 'ob'), argv);
+    await this.until(() => this.calls(argv[0]).some((call) => call.pid === run.pid), `ob ${argv[0]} to start`);
     return run;
   }
 
@@ -169,7 +208,9 @@ class Sandbox {
 
   #log(name) {
     const file = path.join(this.dir, name);
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+    if (!fs.existsSync(file)) return [];
+    // What follows the last newline is a line still being written.
+    return fs.readFileSync(file, 'utf8').split('\n').slice(0, -1);
   }
 
   // Entries of the `ob` stub's log that have `key`: argv, signal or stopped.

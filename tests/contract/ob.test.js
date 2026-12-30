@@ -130,11 +130,21 @@ class Vault {
     return this.#db((db) => db.prepare('SELECT path FROM pending_files').all().map((row) => row.path).sort());
   }
 
-  settings() {
-    const { stdout, stderr, status } = spawnSync(REAL_OB, ['sync-status', '--json', '--path', this.box.vault], {
+  // Change the saved config by hand.
+  edit(changes) {
+    const file = path.join(this.state, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...changes }));
+  }
+
+  status() {
+    return spawnSync(REAL_OB, ['sync-status', '--json', '--path', this.box.vault], {
       env: { PATH: process.env.PATH, HOME: this.box.dir, XDG_CONFIG_HOME: this.box.config },
       encoding: 'utf8',
     });
+  }
+
+  settings() {
+    const { stdout, stderr, status } = this.status();
     assert.equal(status, 0, stderr);
     const saved = JSON.parse(stdout);
     return Object.fromEntries(Object.keys(SAVED).map((key) => [key, saved[key]]));
@@ -221,4 +231,72 @@ describe('entrypoint with the real ob', { skip, concurrency: true }, () => {
       assert.deepEqual(vault.pending(), []);
     });
   }
+
+  // Startup decides from these exit codes whether to run setup. Setup is stubbed,
+  // so what follows it here does not matter.
+  for (const [how, status, spoil, setups] of [
+    ['a path with no saved config', 3, (vault) => fs.rmSync(vault.state, { recursive: true }), 1],
+    ['a missing encryption key', 2, (vault) => vault.edit({ encryptionKey: undefined }), 1],
+    ['no saved config for the path, beside a good one for another', 3, (vault) => vault.edit({ vaultPath: '/elsewhere' }), 1],
+    // A file where ob expects a directory: unreadable to root too.
+    ['saved state it cannot read', 1, (vault) => {
+      fs.rmSync(path.dirname(vault.state), { recursive: true });
+      fs.writeFileSync(path.dirname(vault.state), '');
+    }, 0],
+  ]) {
+    test(`sync-status exits ${status} for ${how}, and startup ${setups ? 'runs setup' : 'stops'}`, async (t) => {
+      const vault = new Vault(t);
+      spoil(vault);
+      assert.equal(vault.status().status, status);
+
+      const { box } = vault;
+      const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', SYNC_ONESHOT: 'true' }).done;
+      assert.equal(box.calls('sync-setup').length, setups, stderr);
+      if (!setups) {
+        assert.equal(code, 1);
+        assert.match(stderr, /could not tell whether vault 'Notes'.*\n.*exited with 1.*\nStatus check failed/);
+        assert.deepEqual(box.argvs(), [['sync-status', '--path', box.vault, '--json']]);
+      }
+    });
+  }
+
+  // ob takes these for no config at all, so its exit code alone would run setup.
+  for (const [how, spoil] of [
+    ['truncated', (file) => fs.truncateSync(file, fs.statSync(file).size - 40)],
+    ['empty', (file) => fs.truncateSync(file)],
+    ['null', (file) => fs.writeFileSync(file, 'null')],
+    ['a directory', (file) => {
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+    }],
+    ['unreadable', (file) => fs.chmodSync(file, 0)],
+  ]) {
+    // Root can read anything, whatever its mode.
+    const root = how === 'unreadable' && process.getuid() === 0 && 'needs a user other than root';
+    test(`sync-status exits 3 when config.json is ${how}, and startup stops`, { skip: root }, async (t) => {
+      const vault = new Vault(t);
+      const { box } = vault;
+      const file = path.join(vault.state, 'config.json');
+      spoil(file);
+      assert.equal(vault.status().status, 3);
+
+      const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', SYNC_ONESHOT: 'true' }).done;
+      assert.equal(code, 1, stderr);
+      assert.match(stderr, /could not tell whether vault 'Notes'/);
+      assert.ok(stderr.includes(file), stderr);
+      assert.deepEqual(box.argvs(), [['sync-status', '--path', box.vault, '--json']]);
+    });
+  }
+
+  test('the healthcheck needs no token, only a configured vault', async (t) => {
+    const { box, state } = new Vault(t);
+    await box.startSync();
+    const env = { OBSIDIAN_AUTH_TOKEN: undefined };
+    const healthy = await box.healthcheck(env).done;
+    assert.equal(healthy.code, 0, healthy.stdout);
+
+    fs.rmSync(path.join(state, 'config.json'));
+    const unhealthy = await box.healthcheck(env).done;
+    assert.deepEqual([unhealthy.code, unhealthy.stdout], [1, `unhealthy: sync-status failed for ${box.vault}\n`]);
+  });
 });
