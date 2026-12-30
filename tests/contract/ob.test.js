@@ -221,4 +221,16 @@ describe('entrypoint with the real ob', { skip, concurrency: true }, () => {
       assert.deepEqual(vault.pending(), []);
     });
   }
+
+  test('the healthcheck needs no token, only a configured vault', async (t) => {
+    const { box, state } = new Vault(t);
+    await box.startSync();
+    const env = { OBSIDIAN_AUTH_TOKEN: undefined };
+    const healthy = await box.healthcheck(env).done;
+    assert.equal(healthy.code, 0, healthy.stdout);
+
+    fs.rmSync(path.join(state, 'config.json'));
+    const unhealthy = await box.healthcheck(env).done;
+    assert.deepEqual([unhealthy.code, unhealthy.stdout], [1, `unhealthy: sync-status failed for ${box.vault}\n`]);
+  });
 });
