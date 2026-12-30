@@ -44,6 +44,10 @@ jobs:
             --volume "$PWD:/repo:ro" --workdir /repo \
             "$BASE_IMAGE" sh -c 'node --test tests/*.test.js'
 
+      # On the host, because the image has no docker compose.
+      - name: Test what compose.yml passes to the container
+        run: node --test tests/compose/*.test.js
+
   build-and-push:
     needs: test
     runs-on: ubuntu-latest

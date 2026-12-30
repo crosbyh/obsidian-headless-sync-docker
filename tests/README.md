@@ -23,6 +23,14 @@ REAL_OB=/tmp/ob/node_modules/.bin/ob node --test tests/contract/*.test.js
 
 CI runs them in the image it has just built, before pushing it, so a new `ob` version that behaves differently is not published. A `REAL_OB` that does not exist or is a relative path is an error, not a skip.
 
+## Compose tests
+
+`tests/compose` checks what `docker compose config` says the container gets from `.env`, and that settings left out keep their defaults. It needs `docker compose` but no running daemon, so CI runs it on the host rather than in the image:
+
+```bash
+node --test tests/compose/*.test.js
+```
+
 ## Adding a test
 
 ```js
