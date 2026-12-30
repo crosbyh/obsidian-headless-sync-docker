@@ -10,7 +10,7 @@ const { sandboxProcesses } = require('./process-scope.js');
 
 const REPO = path.dirname(__dirname);
 const STUBS = path.join(__dirname, 'stubs');
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 60_000; // only a backstop: a busy host can be very slow
 // Where the image installs the scripts, to test those instead of the repo's.
 const { INSTALLED_BIN } = process.env;
 // The names the Dockerfile gives the scripts; the others keep their own.
@@ -132,6 +132,14 @@ class Sandbox {
     return file;
   }
 
+  // Save `content` as the config ob keeps for a vault id. Returns the file.
+  savedConfig(vaultId, content) {
+    const file = path.join(this.config, 'obsidian-headless/sync', vaultId, 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    return file;
+  }
+
   // The token `ob` has saved, or undefined. Given a value, saves that first.
   savedToken(value) {
     const file = path.join(this.config, 'obsidian-headless/auth_token');
@@ -200,7 +208,9 @@ class Sandbox {
 
   #log(name) {
     const file = path.join(this.dir, name);
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+    if (!fs.existsSync(file)) return [];
+    // What follows the last newline is a line still being written.
+    return fs.readFileSync(file, 'utf8').split('\n').slice(0, -1);
   }
 
   // Entries of the `ob` stub's log that have `key`: argv, signal or stopped.

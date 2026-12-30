@@ -16,10 +16,9 @@ echo ""
 # no token, on an empty state directory: any token found there is new, and the
 # saved one is replaced only once the login has succeeded.
 unset OBSIDIAN_AUTH_TOKEN OBSIDIAN_AUTH_TOKEN_FILE
-CONFIG="${XDG_CONFIG_HOME:-/data/config}"
-mkdir -p "$CONFIG/obsidian-headless"
+mkdir -p "$XDG_CONFIG_HOME/obsidian-headless"
 # Beside the real state, so that replacing the saved token is an atomic rename.
-LOGIN=$(mktemp -d "$CONFIG/get-token.XXXXXX")
+LOGIN=$(mktemp -d "$XDG_CONFIG_HOME/get-token.XXXXXX")
 trap 'rm -rf "$LOGIN"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -33,7 +32,7 @@ if [ ! -s "$NEW_TOKEN_FILE" ]; then
   exit 1
 fi
 TOKEN=$(cat "$NEW_TOKEN_FILE")
-mv -f "$NEW_TOKEN_FILE" "$CONFIG/obsidian-headless/auth_token"
+mv -f "$NEW_TOKEN_FILE" "$XDG_CONFIG_HOME/obsidian-headless/auth_token"
 
 echo ""
 echo "==========================================="

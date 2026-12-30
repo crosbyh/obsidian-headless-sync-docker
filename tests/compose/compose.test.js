@@ -4,7 +4,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Sandbox } = require('../harness.js');
@@ -13,8 +12,7 @@ const REPO = path.join(__dirname, '..', '..');
 
 // A project directory holding this repo's compose.yml and the given .env.
 function project(t, dotenv) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obsidian-headless-compose-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { dir } = new Sandbox(t);
   fs.copyFileSync(path.join(REPO, 'compose.yml'), path.join(dir, 'compose.yml'));
   if (dotenv !== undefined) fs.writeFileSync(path.join(dir, '.env'), dotenv);
   return dir;

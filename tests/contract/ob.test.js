@@ -237,6 +237,7 @@ describe('entrypoint with the real ob', { skip, concurrency: true }, () => {
   for (const [how, status, spoil, setups] of [
     ['a path with no saved config', 3, (vault) => fs.rmSync(vault.state, { recursive: true }), 1],
     ['a missing encryption key', 2, (vault) => vault.edit({ encryptionKey: undefined }), 1],
+    ['no saved config for the path, beside a good one for another', 3, (vault) => vault.edit({ vaultPath: '/elsewhere' }), 1],
     // A file where ob expects a directory: unreadable to root too.
     ['saved state it cannot read', 1, (vault) => {
       fs.rmSync(path.dirname(vault.state), { recursive: true });
@@ -256,6 +257,34 @@ describe('entrypoint with the real ob', { skip, concurrency: true }, () => {
         assert.match(stderr, /could not tell whether vault 'Notes'.*\n.*exited with 1.*\nStatus check failed/);
         assert.deepEqual(box.argvs(), [['sync-status', '--path', box.vault, '--json']]);
       }
+    });
+  }
+
+  // ob takes these for no config at all, so its exit code alone would run setup.
+  for (const [how, spoil] of [
+    ['truncated', (file) => fs.truncateSync(file, fs.statSync(file).size - 40)],
+    ['empty', (file) => fs.truncateSync(file)],
+    ['null', (file) => fs.writeFileSync(file, 'null')],
+    ['a directory', (file) => {
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+    }],
+    ['unreadable', (file) => fs.chmodSync(file, 0)],
+  ]) {
+    // Root can read anything, whatever its mode.
+    const root = how === 'unreadable' && process.getuid() === 0 && 'needs a user other than root';
+    test(`sync-status exits 3 when config.json is ${how}, and startup stops`, { skip: root }, async (t) => {
+      const vault = new Vault(t);
+      const { box } = vault;
+      const file = path.join(vault.state, 'config.json');
+      spoil(file);
+      assert.equal(vault.status().status, 3);
+
+      const { code, stderr } = await box.entrypoint({ VAULT_NAME: 'Notes', SYNC_ONESHOT: 'true' }).done;
+      assert.equal(code, 1, stderr);
+      assert.match(stderr, /could not tell whether vault 'Notes'/);
+      assert.ok(stderr.includes(file), stderr);
+      assert.deepEqual(box.argvs(), [['sync-status', '--path', box.vault, '--json']]);
     });
   }
 

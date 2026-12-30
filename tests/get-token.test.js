@@ -29,6 +29,11 @@ describe('get-token', { concurrency: true }, () => {
     ['OBSIDIAN_AUTH_TOKEN set', () => ({ OBSIDIAN_AUTH_TOKEN: 'old-token' })],
     ['a readable OBSIDIAN_AUTH_TOKEN_FILE', (box) => ({ ...loggedOut, OBSIDIAN_AUTH_TOKEN_FILE: box.file('token', 'old-token\n') })],
     ['a missing OBSIDIAN_AUTH_TOKEN_FILE', (box) => ({ ...loggedOut, OBSIDIAN_AUTH_TOKEN_FILE: path.join(box.dir, 'missing') })],
+    ['an unreadable OBSIDIAN_AUTH_TOKEN_FILE', (box) => {
+      const file = box.file('token', 'old-token\n');
+      fs.chmodSync(file, 0);
+      return { ...loggedOut, OBSIDIAN_AUTH_TOKEN_FILE: file };
+    }],
     ['a missing VAULT_PASSWORD_FILE', (box) => ({ ...loggedOut, VAULT_PASSWORD_FILE: path.join(box.dir, 'missing') })],
     ['a token already saved', (box) => {
       box.savedToken('old-token');

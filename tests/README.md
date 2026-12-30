@@ -8,7 +8,7 @@ The tests run `entrypoint.sh`, `healthcheck.sh` and `get-token.sh` as real proce
 
 CI runs them in the Dockerfile's base image before anything is built or pushed.
 
-They run the scripts in this repo. With `INSTALLED_BIN=/usr/local/bin` they run `docker-entrypoint` and `healthcheck` from that directory instead, directly rather than through `sh`. CI does this in the image it has just built, before pushing it, to prove that everything the scripts need was installed and is readable by a non-root user.
+They run the scripts in this repo. With `INSTALLED_BIN=/usr/local/bin` they run `docker-entrypoint`, `healthcheck` and `get-token` from that directory instead, directly rather than through `sh`. CI does this in the image it has just built, before pushing it, to prove that everything the scripts need was installed and is readable by a non-root user.
 
 `release.test.js` runs `.github/scripts/release.js`, which both workflows use to decide the `obsidian-headless` version to build and the image tags to publish. It passes the list of git tags on standard input, so it needs no repository.
 
@@ -52,6 +52,8 @@ test('exits non-zero when setup fails', async (t) => {
 - `box.signalAtStart(text, 'TERM')` signals the entrypoint the moment it starts a command containing `text`. Set `box.stdin` to a file to use it as standard input.
 - `box.entrypoint(env, ['get-token'])` runs the helper. `box.entrypoint(env, args)` and `box.healthcheck(env)` return at once with `pid`, `kill(signal)` and a `done` promise. The host environment is not inherited; pass `undefined` to unset a default.
 - `box.argvs('sync-config')` lists calls with argument boundaries intact. `box.calls()` adds the environment, user, standard input and pid. `box.settings(vaultPath)` merges `sync-config` options, however many calls carried them.
+- `box.startSync(vaultPath)` starts a continuous sync without the entrypoint, for the healthcheck to find, and `box.startOb(argv)` starts any other `ob` command. Await them: they resolve once the command is running.
+- `box.savedConfig(vaultId, content)` writes the `config.json` that `ob` keeps for a vault. The stub does not read it, but startup checks it when `ob` reports no configuration.
 - `box.signals()` lists signals running `ob` calls received, and `box.processes()` lists anything still running.
 
 The healthcheck's `pgrep` only sees processes from its own sandbox, so an `ob sync` running on your machine does not affect the results.
