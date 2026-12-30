@@ -37,11 +37,11 @@ function plan({ event, version = '', gitTags }) {
 }
 
 describe('build plan', () => {
-  test('a push to main rebuilds the newest version and publishes latest and the commit', () => {
-    assert.deepEqual(plan({ event: 'push', gitTags: ['v0.0.12', 'v0.0.14', 'v0.0.13'] }), {
-      version: '0.0.14',
+  test('a push to main rebuilds the newest version and moves its tags, but no older version tag', () => {
+    assert.deepEqual(plan({ event: 'push', gitTags: ['v0.0.14', 'v0.1.0', 'v0.1.2', 'v0.1.1'] }), {
+      version: '0.1.2',
       publish: 'true',
-      tags: ['type=raw,value=latest', 'type=raw,value=sha-9e608b4'],
+      tags: ['latest', '0.1.2', '0.1', 'sha-9e608b4'].map((tag) => `type=raw,value=${tag}`),
     });
   });
 

@@ -38,10 +38,13 @@ function plan(released, { VERSION: requested, GITHUB_EVENT_NAME: event, GITHUB_S
     requireVersion(requested);
     return { version: requested, publish: true, tags: versionTags(requested, released) };
   }
+  const newest = newestOf(released);
   // With nothing released yet, build whatever npm calls latest.
-  const version = newestOf(released) ?? 'latest';
+  const version = newest ?? 'latest';
   if (event === 'pull_request') return { version, publish: false, tags: [] };
-  return { version, publish: true, tags: ['latest', `sha-${sha.slice(0, 7)}`] };
+  // A version tag means that version with the newest scripts, so it moves too.
+  const tags = newest ? versionTags(newest, released) : ['latest'];
+  return { version, publish: true, tags: [...tags, `sha-${sha.slice(0, 7)}`] };
 }
 
 function check(released, { VERSION: npmVersion }) {
