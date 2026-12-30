@@ -84,9 +84,10 @@ class Sandbox {
 
   // Decide how matching `ob` calls end: { when: [words], stdout, stderr, exit },
   // or with `runs: true`, that they run until SIGTERM or SIGINT and then take
-  // `stopsAfter` ms to finish. Earlier rules win. Without a rule, `ob` succeeds silently,
-  // `ob sync-status --json` reports some other vault, and `ob sync --continuous`
-  // runs until SIGTERM or SIGINT.
+  // `stopsAfter` ms to finish, or with `waitsFor: file`, once that file exists.
+  // Earlier rules win. Without a rule, `ob` succeeds silently, `ob sync-status
+  // --json` reports some other vault, and `ob sync --continuous` runs until
+  // SIGTERM or SIGINT.
   ob(rule) {
     this.rules.push(rule);
   }
@@ -133,9 +134,14 @@ class Sandbox {
   }
 
   // Start a continuous sync without the entrypoint, for the healthcheck to find.
-  async startSync(vaultPath = this.vault) {
-    const run = this.#spawn(path.join(this.bin, 'ob'), ['sync', '--continuous', '--path', vaultPath]);
-    await this.until(() => this.calls('sync').some((call) => call.pid === run.pid), 'the sync process to start');
+  startSync(vaultPath = this.vault) {
+    return this.startOb(['sync', '--continuous', '--path', vaultPath]);
+  }
+
+  // Start any other `ob` command the same way.
+  async startOb(argv) {
+    const run = this.#spawn(path.join(this.bin, 'ob'), argv);
+    await this.until(() => this.calls(argv[0]).some((call) => call.pid === run.pid), `ob ${argv[0]} to start`);
     return run;
   }
 

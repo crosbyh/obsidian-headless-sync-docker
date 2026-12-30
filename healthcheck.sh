@@ -1,17 +1,17 @@
 #!/bin/sh
-# Container healthcheck: verifies the sync process is alive and ob sync-status
-# succeeds for every configured vault path. No-op in one-shot mode.
+# Container healthcheck: verifies that continuous sync is running and that ob
+# sync-status, which is local and needs no token, succeeds for every configured
+# vault path. Always passes in one-shot mode.
 
 [ "$SYNC_ONESHOT" = "true" ] && exit 0
 
 # shellcheck source=vaults.sh
 . "$(dirname "$0")/vaults.sh"
 
-# Startup has already refused to run with a token it cannot use, so stay quiet.
-load_secret OBSIDIAN_AUTH_TOKEN 2>/dev/null
-
-# The continuous sync process must be running
-if ! pgrep -f "ob sync" >/dev/null 2>&1; then
+# Continuous sync must be running: `node /usr/local/bin/ob sync --continuous ...`.
+# Matched from the start, so that startup's sync-setup and sync-config, whose
+# arguments could contain anything, and a one-off `ob sync` do not count.
+if ! pgrep -f '^([^ ]*/)?node [^ ]*/ob sync (.* )?--continuous( |$)' >/dev/null 2>&1; then
   echo "unhealthy: no ob sync process running"
   exit 1
 fi

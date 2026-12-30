@@ -43,6 +43,9 @@ if (REAL_OB && !rule && !['sync', 'sync-setup'].includes(argv[0])) {
 } else if (!rule && argv[0] === 'sync-status' && argv.includes('--json')) {
   console.log(JSON.stringify({ vaultId: 'another-id', vaultName: 'Another Vault' }));
 } else if (!running) {
+  while (rule?.waitsFor && !fs.existsSync(rule.waitsFor)) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
   if (rule?.stdout) fs.writeSync(1, rule.stdout);
   if (rule?.stderr) fs.writeSync(2, rule.stderr);
   process.exitCode = rule?.exit ?? 0;

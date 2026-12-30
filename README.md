@@ -214,13 +214,18 @@ VAULT_PASSWORD_FILE=/run/secrets/vault_password
 
 ## Healthcheck
 
-The image ships a `HEALTHCHECK` that verifies the sync process is alive and `ob sync-status` succeeds for every configured vault (checked every 60s after a 120s start period). Inspect it with:
+The image ships a `HEALTHCHECK` (checked every 60s, with a 120s start period). **Healthy** means that:
+
+- continuous sync (`ob sync --continuous`) is running, so setup and the sync settings have finished; and
+- `ob sync-status` succeeds for every configured vault, so each has a usable local sync configuration.
+
+It does not prove that files are reaching Obsidian Sync. `ob sync-status` only reads local state, so an expired token or a lost connection still looks healthy while the sync process is running. Check the logs for those. Inspect the status with:
 
 ```bash
 docker inspect --format '{{.State.Health.Status}}' obsidian-sync
 ```
 
-The Podman quadlet wires the same check via `HealthCmd=`; add `Notify=healthy` to the unit if you want systemd to consider the service started only after the first passing check. One-shot mode disables the check.
+The Podman quadlet wires the same check via `HealthCmd=`; add `Notify=healthy` to the unit if you want systemd to consider the service started only after the first passing check, once continuous sync is running. In one-shot mode the check always passes.
 
 ---
 
