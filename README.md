@@ -318,12 +318,37 @@ Or, better, provide it as a Docker secret via `VAULT_PASSWORD_FILE` so it never 
 
 ### Pre-built (recommended)
 
-Images are published to the GitHub Container Registry on every push to `main`, and automatically whenever a new `obsidian-headless` version is released on npm (a daily workflow checks and rebuilds). Version-tagged images (`:0.0.12`, `:0.0`) pin the exact `obsidian-headless` version baked into the image.
+Images are published to the GitHub Container Registry on every push to `main`, and automatically whenever a new `obsidian-headless` version is released on npm (a daily workflow checks and rebuilds).
 
 ```yaml
 # compose.yml already points to:
 image: ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
 ```
+
+A version tag means "this `obsidian-headless` version with the newest scripts", so it can move:
+
+| Tag | Contains | Moves |
+|---|---|---|
+| `:latest` | The newest `obsidian-headless` version | On every push to `main` and every new version |
+| `:0.0.14` | That exact `obsidian-headless` version | On every push to `main` while it is the newest version |
+| `:0.0` | The newest `0.0.x` version | On every push to `main` and every new `0.0.x` version, while `0.0` is the newest series |
+| `:sha-9e608b4` | The build of that commit on `main` | Only if that commit's build is run again |
+
+Once a newer version is released, pushes to `main` no longer update the older version's tag. A maintainer can still rebuild it by hand.
+
+To pin an image that never changes, use its digest instead of a tag. Find the digest of an image you have pulled:
+
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
+```
+
+Then put the whole output in `compose.yml`:
+
+```yaml
+image: ghcr.io/crosbyh/obsidian-headless-sync-docker@sha256:<digest>
+```
+
+A pinned image gets no fixes until you change the digest.
 
 ### Build locally
 
