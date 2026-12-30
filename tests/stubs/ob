@@ -36,6 +36,16 @@ if (running) {
 }
 record({ argv, env, user: SU_EXEC_USER, stdin: fs.readlinkSync('/proc/self/fd/0') });
 
+// Like the real `ob login`, only reports the account when there is a token
+// already, from the environment or saved, and otherwise saves the new one.
+if (rule?.token) {
+  const file = path.join(env.XDG_CONFIG_HOME, 'obsidian-headless/auth_token');
+  if (!env.OBSIDIAN_AUTH_TOKEN && !fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rule.token, { mode: 0o600 });
+  }
+}
+
 if (REAL_OB && !rule && !['sync', 'sync-setup'].includes(argv[0])) {
   const { status, error } = spawnSync(REAL_OB, argv, { env, stdio: 'inherit' });
   if (error) throw error;

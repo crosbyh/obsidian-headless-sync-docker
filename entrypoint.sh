@@ -15,19 +15,21 @@ _setup_home() {
   chown -R "${PUID}:${PGID}" "${HOME}" "${XDG_CONFIG_HOME}"
 }
 
+# Before the secrets are loaded: get-token uses none of them, and a token file
+# that is missing or unreadable must not stop the user from replacing the token.
+if [ "$1" = get-token ]; then
+  _setup_home
+  exec su-exec "${PUID}:${PGID}" "$(dirname "$0")/get-token"
+fi
+
 load_secret OBSIDIAN_AUTH_TOKEN
 load_secret VAULT_PASSWORD
 
 # ---------------------------------------------------------------------------
-# Subcommand dispatch — lets helpers and raw ob commands be called directly:
-#   docker run --rm -it <image> get-token
+# Subcommand dispatch — lets raw ob commands be called directly:
 #   docker run --rm -it <image> ob sync-list-remote
 # ---------------------------------------------------------------------------
 case "$1" in
-  get-token)
-    _setup_home
-    exec su-exec "${PUID}:${PGID}" /usr/local/bin/get-token
-    ;;
   ob)
     shift
     _setup_home
