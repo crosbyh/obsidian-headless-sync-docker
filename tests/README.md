@@ -10,6 +10,8 @@ CI runs them in the Dockerfile's base image before anything is built or pushed.
 
 They run the scripts in this repo. With `INSTALLED_BIN=/usr/local/bin` they run `docker-entrypoint` and `healthcheck` from that directory instead, directly rather than through `sh`. CI does this in the image it has just built, before pushing it, to prove that everything the scripts need was installed and is readable by a non-root user.
 
+`release.test.js` runs `.github/scripts/release.js`, which both workflows use to decide the `obsidian-headless` version to build and the image tags to publish. It passes the list of git tags on standard input, so it needs no repository.
+
 ## Contract tests
 
 `tests/contract` runs the entrypoint with a real `ob`, to check what a stub cannot show: which values reset a setting, and which server files a changed setting queues for download. It works offline from a handmade `config.json` and a seeded `state.db`; only `ob sync` and `ob sync-setup` are stubbed. It needs Node 22.13+ and the absolute path of an installed `ob`, and is skipped without one:
@@ -46,7 +48,7 @@ test('exits non-zero when setup fails', async (t) => {
 });
 ```
 
-- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, and `ob sync --continuous` runs until SIGTERM or SIGINT. A rule with `runs: true` makes any call do that, then take `stopsAfter` ms to finish and end with `exit`; `box.stopped()` lists the calls that got that far. A rule with `waitsFor: file` holds the call until the test creates that file. A `login` rule with `token` saves that token, unless there is already one, as the real `ob` does; `box.savedToken()` reads it.
+- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, `ob sync-status --json` reports some other vault, and `ob sync --continuous` runs until SIGTERM or SIGINT. A rule with `runs: true` makes any call do that, then take `stopsAfter` ms to finish and end with `exit`; `box.stopped()` lists the calls that got that far. A rule with `waitsFor: file` holds the call until the test creates that file. A `login` rule with `token` saves that token, unless there is already one, as the real `ob` does; `box.savedToken()` reads it.
 - `box.signalAtStart(text, 'TERM')` signals the entrypoint the moment it starts a command containing `text`. Set `box.stdin` to a file to use it as standard input.
 - `box.entrypoint(env, ['get-token'])` runs the helper. `box.entrypoint(env, args)` and `box.healthcheck(env)` return at once with `pid`, `kill(signal)` and a `done` promise. The host environment is not inherited; pass `undefined` to unset a default.
 - `box.argvs('sync-config')` lists calls with argument boundaries intact. `box.calls()` adds the environment, user, standard input and pid. `box.settings(vaultPath)` merges `sync-config` options, however many calls carried them.

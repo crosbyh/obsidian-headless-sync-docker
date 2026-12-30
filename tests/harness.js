@@ -99,8 +99,9 @@ class Sandbox {
   // or with `runs: true`, that they run until SIGTERM or SIGINT and then take
   // `stopsAfter` ms to finish, or with `waitsFor: file`, once that file exists.
   // With `token`, a login saves that token, unless it finds an existing one.
-  // Earlier rules win. Without a rule, `ob` succeeds silently and
-  // `ob sync --continuous` runs until SIGTERM or SIGINT.
+  // Earlier rules win. Without a rule, `ob` succeeds silently, `ob sync-status
+  // --json` reports some other vault, and `ob sync --continuous` runs until
+  // SIGTERM or SIGINT.
   ob(rule) {
     this.rules.push(rule);
   }

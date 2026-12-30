@@ -74,7 +74,7 @@ See [Environment Variables](#environment-variables) for all options, or [Multi-V
 docker compose up -d
 ```
 
-On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
+On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config or its encryption key is missing, or `VAULT_NAME` points at a different vault. If the container cannot tell whether a vault is already set up, it stops with an error instead of setting it up again.
 
 Watch logs:
 
@@ -449,6 +449,10 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 **"no vault has been configured at ..., and VAULT_NAME is not set"**
 - `VAULT_NAME` can only be left out once a vault has been set up. Set it in `.env` and run `docker compose up -d`. If you had already set one up, check that the `/data` volume is still mounted.
+
+**"could not tell whether vault ... is already set up"**
+- `ob sync-status` failed unexpectedly or gave an answer that makes no sense, so the container stopped before changing anything. Running setup again could overwrite local edits. What `ob` reported is printed below the error.
+- Check that the `/data` volume is mounted, readable and not full, then start the container again.
 
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.

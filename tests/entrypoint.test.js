@@ -40,6 +40,47 @@ describe('entrypoint, single vault', { concurrency: true }, () => {
     assert.deepEqual(box.argvs('sync-setup'), [['sync-setup', '--vault', 'New Vault', '--path', box.vault]]);
   });
 
+  test('sets up again when the encryption key is missing', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-status'], exit: 2, stderr: 'End-to-end encryption key missing. Run setup again.\n' });
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), [['sync-setup', '--vault', 'Notes', '--path', box.vault]]);
+    assert.deepEqual(box.argvs('sync'), [['sync', '--path', box.vault]]);
+  });
+
+  for (const [how, status, reported] of [
+    ['ob fails unexpectedly', { exit: 1, stderr: 'Status check failed: EACCES\n' }, 'Status check failed: EACCES'],
+    ['ob is killed', { exit: 137, stderr: 'Killed\n' }, 'Killed'],
+    ['ob prints something other than JSON', { stdout: 'Sync Configuration: Notes\n' }, 'Sync Configuration: Notes'],
+    ['ob prints cut-off JSON', { stdout: '{"vaultName":"Notes"' }, '{"vaultName":"Notes"'],
+    ['ob prints JSON that names no vault', { stdout: '{"error":"locked"}' }, '{"error":"locked"}'],
+    ['ob prints nothing but a warning', { stderr: 'something odd\n' }, 'something odd'],
+  ]) {
+    for (const [which, env] of [["vault 'Notes'", { VAULT_NAME: 'Notes' }], ['the vault at its path', {}]]) {
+      test(`stops, changing nothing, when ${how}, for ${which}`, async (t) => {
+        const box = new Sandbox(t);
+        box.ob({ when: ['sync-status'], ...status });
+        const { code, stderr } = await box.entrypoint({ ...env, SYNC_CONFIGS: 'app' }).done;
+
+        assert.equal(code, 1, stderr);
+        assert.ok(stderr.includes(`could not tell whether ${which.replace('its path', box.vault)} is already set up`), stderr);
+        assert.ok(stderr.includes(reported), stderr);
+        assert.deepEqual(box.argvs(), [['sync-status', '--path', box.vault, '--json']]);
+      });
+    }
+  }
+
+  test('ignores warnings ob prints beside a saved state it can read', async (t) => {
+    const box = new Sandbox(t);
+    box.ob({ when: ['sync-status'], stdout: '{"vaultName":"Notes"}', stderr: 'ExperimentalWarning: x\n' });
+    const { code, stderr } = await box.entrypoint({ ...ONESHOT, VAULT_NAME: 'Notes' }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(box.argvs('sync-setup'), []);
+  });
+
   test('exits non-zero without syncing when setup fails', async (t) => {
     const box = new Sandbox(t);
     box.unconfigured();
@@ -150,7 +191,7 @@ describe('entrypoint, single vault', { concurrency: true }, () => {
 
   test('without VAULT_NAME, asks for it when no vault has been configured', async (t) => {
     const box = new Sandbox(t);
-    box.ob({ when: ['sync-config'], exit: 3, stderr: `No sync configuration found for ${box.vault}\n` });
+    box.unconfigured();
     const { code, stderr } = await box.entrypoint().done;
 
     assert.equal(code, 1);
@@ -237,6 +278,21 @@ describe('entrypoint, multiple vaults', { concurrency: true }, () => {
     assert.equal(box.settings(notes)['--device-name'], 'obsidian-docker');
     assert.equal(box.settings(work)['--device-name'], 'obsidian-docker');
   });
+
+  for (const [how, env] of [['continuous', {}], ['one-shot', ONESHOT]]) {
+    test(`names the vault whose saved state cannot be read and syncs none of them, ${how}`, async (t) => {
+      const box = new Sandbox(t);
+      const work = path.join(box.vault, 'Work');
+      box.ob({ when: ['sync-status', work], exit: 1, stderr: 'Status check failed\n' });
+      const { code, stderr } = await box.entrypoint({ ...env, ...VAULTS }).done;
+
+      assert.equal(code, 1);
+      assert.match(stderr, /ERROR: could not tell whether vault 'Work'/);
+      assert.doesNotMatch(stderr, /My Notes/);
+      assert.deepEqual(box.argvs().filter((argv) => argv.includes(work)), [['sync-status', '--path', work, '--json']]);
+      assert.deepEqual(box.argvs('sync'), []);
+    });
+  }
 
   for (const [how, env] of [['continuous', {}], ['one-shot', ONESHOT]]) {
     test(`names the vault whose setting is rejected and syncs none of them, ${how}`, async (t) => {
