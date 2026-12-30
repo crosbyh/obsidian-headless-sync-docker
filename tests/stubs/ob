@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// Stub `ob`. Logs each call as a JSON line, then behaves as the test asked.
+// Like the real CLI it is a node script, so its command line reads
+// "node .../ob sync ..." and the healthcheck's process match works on it.
+//
+// With REAL_OB set, calls no rule matches go to that real CLI instead, except
+// `sync` and `sync-setup`, which need an account.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const { SANDBOX, SU_EXEC_USER, REAL_OB, ...env } = process.env;
+const argv = process.argv.slice(2);
+const record = (entry) =>
+  fs.appendFileSync(path.join(SANDBOX, 'ob.log'), JSON.stringify({ ...entry, pid: process.pid }) + '\n');
+
+// The first rule whose `when` words all appear in argv decides the outcome.
+const rules = JSON.parse(fs.readFileSync(path.join(SANDBOX, 'ob-rules.json'), 'utf8'));
+const rule = rules.find((r) => r.when.every((word) => argv.includes(word)));
+const continuous = argv[0] === 'sync' && argv.includes('--continuous') && !rule;
+const running = continuous || rule?.runs;
+
+if (running) {
+  // Handlers go in before the call is logged: a test may signal us as soon as
+  // it sees the log entry.
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.on(signal, () => {
+      record({ signal });
+      setTimeout(() => {
+        record({ stopped: signal });
+        process.exit(rule?.exit ?? 0);
+      }, rule?.stopsAfter ?? 0);
+    });
+  }
+  setInterval(() => {}, 1 << 30);
+}
+record({ argv, env, user: SU_EXEC_USER, stdin: fs.readlinkSync('/proc/self/fd/0') });
+
+if (REAL_OB && !rule && !['sync', 'sync-setup'].includes(argv[0])) {
+  const { status, error } = spawnSync(REAL_OB, argv, { env, stdio: 'inherit' });
+  if (error) throw error;
+  process.exitCode = status ?? 1;
+} else if (!running) {
+  if (rule?.stdout) fs.writeSync(1, rule.stdout);
+  if (rule?.stderr) fs.writeSync(2, rule.stderr);
+  process.exitCode = rule?.exit ?? 0;
+}

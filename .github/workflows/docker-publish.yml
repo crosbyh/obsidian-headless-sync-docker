@@ -23,7 +23,29 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # Gates build-and-push for every trigger, including version-check calls.
+  test:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      # Run in the image's own base, so the scripts meet the same BusyBox shell
+      # and utilities they are published with, as an unprivileged user.
+      - name: Run startup and healthcheck tests
+        run: |
+          set -euo pipefail
+          BASE_IMAGE=$(sed -n 's/^FROM //p' Dockerfile)
+          docker run --rm --init --user node --env REQUIRE_BUSYBOX=1 \
+            --volume "$PWD:/repo:ro" --workdir /repo \
+            "$BASE_IMAGE" sh -c 'node --test tests/*.test.js'
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
 
     permissions:
@@ -105,6 +127,39 @@ jobs:
             OBSIDIAN_HEADLESS_VERSION=${{ steps.cliver.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The other test steps run the scripts from the repo. This one runs the
+      # copies installed in the image, so a file left out of the Dockerfile, or
+      # unreadable to a non-root user, stops the push.
+      - name: Test the scripts installed in the image
+        run: |
+          set -euo pipefail
+          IMAGE=obsidian-headless-sync:scan
+
+          docker run --rm --init --network none --user node \
+            --env REQUIRE_BUSYBOX=1 --env INSTALLED_BIN=/usr/local/bin \
+            --volume "$PWD:/repo:ro" --workdir /repo --entrypoint sh \
+            "$IMAGE" -c 'node --test tests/*.test.js'
+
+          # Without stubs: the image's own entrypoint, su-exec and ob.
+          docker run --rm --network none "$IMAGE" ob --version
+
+          # The healthcheck by path, as obsidian-sync.container calls it. With no
+          # sync running it must say so; any other failure is a broken script.
+          STATUS=0
+          OUTPUT=$(docker run --rm --network none --entrypoint /usr/local/bin/healthcheck "$IMAGE" 2>&1) || STATUS=$?
+          echo "healthcheck exited ${STATUS}: ${OUTPUT}"
+          [[ "$STATUS" -eq 1 && "$OUTPUT" == "unhealthy: no ob sync process running" ]]
+
+      # The startup script relies on how this ob version resets settings and
+      # queues downloads, which the stub in the test job cannot show. Runs on
+      # every trigger, before the push. REAL_OB makes a missing ob an error.
+      - name: Test startup against the obsidian-headless version being built
+        run: |
+          docker run --rm --init --network none --user node \
+            --env REQUIRE_BUSYBOX=1 --env REAL_OB=/usr/local/bin/ob \
+            --volume "$PWD:/repo:ro" --workdir /repo --entrypoint sh \
+            obsidian-headless-sync:scan -c 'node --test tests/contract/*.test.js'
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.35.0

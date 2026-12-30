@@ -74,7 +74,7 @@ See [Environment Variables](#environment-variables) for all options.
 docker compose up -d
 ```
 
-On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; optional settings such as `SYNC_CONFIGS` and `FILE_TYPES` are still re-applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
+On first run the container performs a one-time `ob sync-setup` to link the local directory to your remote vault, then enters continuous sync mode. Subsequent restarts skip the setup (detected via `ob sync-status`) and go straight to syncing; the [sync settings](#sync-settings) are still applied on every start. Setup runs again only if the local sync config is missing or `VAULT_NAME` points at a different vault.
 
 Watch logs:
 
@@ -102,12 +102,22 @@ docker compose logs -f
 | `VAULT_PATH` | No | `/vault` | In-container mount path (advanced) |
 | `DEVICE_NAME` | No | `obsidian-docker` | Label shown in Obsidian Sync history |
 | `CONFLICT_STRATEGY` | No | `merge` | `merge` or `conflict` |
-| `EXCLUDED_FOLDERS` | No | — | Comma-separated vault folders to skip |
-| `FILE_TYPES` | No | — | Extra types to sync: `image,audio,video,pdf,unsupported` |
+| `EXCLUDED_FOLDERS` | No | none | Comma-separated vault folders to skip |
+| `FILE_TYPES` | No | `image,audio,video,pdf` | Attachment types to sync: `image,audio,video,pdf,unsupported`. A list replaces the default |
 | `SYNC_MODE` | No | `bidirectional` | `bidirectional`, `pull-only` (download only, ignore local changes), or `mirror-remote` (download only, revert local changes) |
-| `SYNC_CONFIGS` | No | — | Config categories to sync: `app,appearance,appearance-data,hotkey,core-plugin,core-plugin-data,community-plugin,community-plugin-data` |
+| `SYNC_CONFIGS` | No | none (config syncing off) | Config categories to sync: `app,appearance,appearance-data,hotkey,core-plugin,core-plugin-data,community-plugin,community-plugin-data` |
 | `CONFIG_DIR` | No | `.obsidian` | Vault config directory name |
 | `GHCR_REPO` | No | — | Override image repository when self-building |
+
+### Sync settings
+
+The environment controls `DEVICE_NAME`, `CONFLICT_STRATEGY`, `EXCLUDED_FOLDERS`, `FILE_TYPES`, `SYNC_MODE`, `SYNC_CONFIGS` and `CONFIG_DIR`. They are applied to every vault on each start, and one that is unset or empty goes back to the default above.
+
+> **⚠️ Before you upgrade or remove a setting:**
+>
+> - **Changes made by hand with `ob sync-config` are reset on the next start.** Set them in the environment instead.
+> - **Clearing or loosening a filter can overwrite local edits.** When `EXCLUDED_FOLDERS`, `FILE_TYPES` or `SYNC_CONFIGS` starts allowing more files, `ob` queues those files for download from the server, which could replace edits you made to the local copies. The same applies to synced config files when `CONFIG_DIR` changes. Back up local copies you have edited first. Restarting with unchanged settings queues nothing.
+> - **Removing `SYNC_MODE` turns on two-way sync.** After `pull-only`, local changes and deletions that were being ignored can then be sent to the server.
 
 ---
 
@@ -121,7 +131,7 @@ VAULT_NAME_2=Work
 VAULT_PASSWORD_2=work-vault-e2e-password
 ```
 
-Each vault syncs to a subdirectory of the vault volume named after the vault (e.g. `./vault/Personal`, `./vault/Work`). Shared settings (`DEVICE_NAME`, `CONFLICT_STRATEGY`, `SYNC_MODE`, etc.) apply to every vault. If any vault's sync process dies, the container exits so the restart policy can bring everything back up.
+Each vault syncs to a subdirectory of the vault volume named after the vault (e.g. `./vault/Personal`, `./vault/Work`). Shared settings (`DEVICE_NAME`, `CONFLICT_STRATEGY`, `SYNC_MODE`, etc.) apply to every vault. If any vault's sync process exits, the container stops the others straight away and exits non-zero, so the restart policy can bring everything back up.
 
 `VAULT_NAME` is ignored when numbered variables are present.
 
@@ -136,6 +146,8 @@ docker compose run --rm -e SYNC_ONESHOT=true obsidian-sync
 ```
 
 Pair with `restart: "no"` if you set it permanently in compose.
+
+Stopping the container during a one-shot run stops the current sync and skips the remaining vaults. The exit code is then `143` (`SIGTERM`, as sent by `docker stop`) or `130` (`SIGINT`, Ctrl-C), because not every vault was synced.
 
 ---
 
@@ -311,7 +323,7 @@ OBSIDIAN_AUTH_TOKEN=<token from get-token>
 VAULT_NAME=My Vault
 ```
 
-Optional keys (defaults are set in the unit file):
+Optional keys. The unit file sets `PUID`, `PGID`, `VAULT_PATH`, `DEVICE_NAME` and `CONFLICT_STRATEGY` in `Environment=` lines, which override this file. To change one of those, edit its line in the unit file, or delete the line and set it here:
 
 ```env
 VAULT_PASSWORD=
@@ -355,7 +367,7 @@ The unit also sets `Pull=newer`, so it will fetch a newer image from ghcr.io eac
 
 ### File ownership
 
-The unit defaults to `PUID=0` / `PGID=0`, which is correct for rootless Podman — container root maps to your host user. For system-wide (root) Podman, override these in the env file with the UID/GID of the vault owner.
+The unit defaults to `PUID=0` / `PGID=0`, which is correct for rootless Podman — container root maps to your host user. For system-wide (root) Podman, change those lines in the unit file to the UID/GID of the vault owner.
 
 ### Vault location
 
@@ -382,6 +394,8 @@ docker compose up -d
 docker compose down
 ```
 
+The container passes the stop signal to every sync process at once and waits for them to finish. Docker kills whatever is still running after 10 seconds; if a sync needs longer, set [`stop_grace_period`](https://docs.docker.com/reference/compose-file/services/#stop_grace_period) in `compose.yml`.
+
 Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 ---
@@ -393,6 +407,13 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 **"Vault not found" error on setup**
 - Confirm the vault name matches exactly (case-sensitive): run `ob sync-list-remote` as shown in Step 2.
+
+**"could not apply the settings for vault ..."**
+- `ob` could not save the optional settings, usually because it rejected one, so the container stopped without syncing. The message from `ob` just above this error gives the reason, for example `Invalid sync mode: "pull_only"` (it should be `pull-only`).
+- Correct it in `.env` using the values under [Environment Variables](#environment-variables), then run `docker compose up -d`. With a restart policy, the container keeps restarting and repeating the error until you do.
+
+**"no vault has been configured at ..., and VAULT_NAME is not set"**
+- `VAULT_NAME` can only be left out once a vault has been set up. Set it in `.env` and run `docker compose up -d`. If you had already set one up, check that the `/data` volume is still mounted.
 
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.
@@ -407,6 +428,16 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 **Token expired / login required**
 - Re-run the `get-token` step, update `OBSIDIAN_AUTH_TOKEN` in `.env`, and restart: `docker compose up -d`
+
+---
+
+## Running the Tests
+
+```bash
+node --test tests/*.test.js tests/contract/*.test.js
+```
+
+This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 

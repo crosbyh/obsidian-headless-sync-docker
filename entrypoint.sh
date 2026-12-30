@@ -1,53 +1,22 @@
 #!/bin/sh
 set -e
 
-PUID="${PUID:-1000}"
-PGID="${PGID:-1000}"
-VAULT_PATH="${VAULT_PATH:-/vault}"
+# shellcheck source=vaults.sh
+. "$(dirname "$0")/vaults.sh"
+# shellcheck source=supervisor.sh
+. "$(dirname "$0")/supervisor.sh"
+
 # Default here, not only in compose.yml: without it ob falls back to the
 # container hostname, so every recreate shows up as a new device in Sync history.
 DEVICE_NAME="${DEVICE_NAME:-obsidian-docker}"
-
-# CLI state (auth/device/sync db) goes to $XDG_CONFIG_HOME/obsidian-headless.
-# HOME cannot be used for this: su-exec resets HOME to the target UID's passwd
-# entry (/home/node for UID 1000), which is empty on the read-only rootfs.
-# XDG_CONFIG_HOME survives the privilege drop, and /data is a volume so the
-# registered sync device identity persists across container recreates.
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/config}"
-
-# Writable home for anything else that insists on $HOME (tmpfs, always clean).
-export HOME="/run/obsidian-home"
 
 _setup_home() {
   mkdir -p "${HOME}" "${XDG_CONFIG_HOME}/obsidian-headless"
   chown -R "${PUID}:${PGID}" "${HOME}" "${XDG_CONFIG_HOME}"
 }
 
-# ---------------------------------------------------------------------------
-# _FILE secrets support: file_env VAR resolves VAR from VAR_FILE (Docker/Podman
-# secrets convention). Setting both VAR and VAR_FILE is an error.
-# ---------------------------------------------------------------------------
-file_env() {
-  _var="$1"
-  _fvar="${_var}_FILE"
-  eval "_val=\${${_var}:-}"
-  eval "_fval=\${${_fvar}:-}"
-  if [ -n "$_val" ] && [ -n "$_fval" ]; then
-    echo "[obsidian-headless] ERROR: both ${_var} and ${_fvar} are set — use one." >&2
-    exit 1
-  fi
-  if [ -n "$_fval" ]; then
-    if [ ! -r "$_fval" ]; then
-      echo "[obsidian-headless] ERROR: ${_fvar} points to an unreadable file: ${_fval}" >&2
-      exit 1
-    fi
-    eval "${_var}=\$(cat \"\$_fval\")"
-    export "${_var?}"
-  fi
-}
-
-file_env OBSIDIAN_AUTH_TOKEN
-file_env VAULT_PASSWORD
+load_secret OBSIDIAN_AUTH_TOKEN
+load_secret VAULT_PASSWORD
 
 # ---------------------------------------------------------------------------
 # Subcommand dispatch — lets helpers and raw ob commands be called directly:
@@ -70,6 +39,9 @@ case "$1" in
     exec su-exec "${PUID}:${PGID}" "$@"
     ;;
 esac
+
+# From here a stop signal ends startup. As PID 1 the shell would ignore it.
+supervisor_init
 
 # ---------------------------------------------------------------------------
 # Validate required env vars
@@ -95,17 +67,23 @@ echo "[obsidian-headless] Running as UID=${PUID} GID=${PGID}"
 # ---------------------------------------------------------------------------
 # Vault setup + optional sync config, applied per vault path
 # ---------------------------------------------------------------------------
+_saved_config() {
+  # _saved_config <local-path> <condition> <value>
+  # Tests what ob has saved for <local-path>: <condition> is JavaScript, given
+  # the saved settings as `saved` and <value> as `value`. False when ob has no
+  # sync config for the path, or its E2E key is missing.
+  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$_status" | VALUE="$3" node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const saved = JSON.parse(s), value = process.env.VALUE;
+      process.exit('"$2"' ? 0 : 1);
+    });' 2>/dev/null
+}
+
 _vault_configured() {
   # _vault_configured <remote-vault-name-or-id> <local-path>
-  # True when <local-path> already has a sync config for that vault (with its
-  # E2E key). ob sync-status exits non-zero when there is no config or the key
-  # is missing; the name/id comparison catches a changed VAULT_NAME.
-  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$2" --json 2>/dev/null) || return 1
-  printf '%s' "$_status" | VAULT_WANT="$1" node -e '
-    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-      const c = JSON.parse(s), w = process.env.VAULT_WANT;
-      process.exit(c.vaultName === w || c.vaultId === w ? 0 : 1);
-    });' 2>/dev/null
+  # Comparing the name/id catches a changed VAULT_NAME.
+  _saved_config "$2" 'saved.vaultName === value || saved.vaultId === value' "$1"
 }
 
 _setup_vault() {
@@ -132,7 +110,7 @@ _setup_vault() {
   if [ -n "$CONFIG_DIR" ]; then
     set -- "$@" --config-dir "$CONFIG_DIR"
   fi
-  if ! su-exec "${PUID}:${PGID}" "$@"; then
+  if ! run_child su-exec "${PUID}:${PGID}" "$@"; then
     echo "[obsidian-headless] ERROR: ob sync-setup failed for vault '$_name'." >&2
     echo "[obsidian-headless] Check OBSIDIAN_AUTH_TOKEN and the vault name are correct." >&2
     if [ -z "$_pass" ]; then
@@ -142,130 +120,156 @@ _setup_vault() {
   fi
 }
 
-_apply_config() {
-  # _apply_config <local-path>
-  _path="$1"
+_config_dir_changed() {
+  # _config_dir_changed <local-path> <config-dir>
+  # False when ob cannot tell: ob sync-config reports what is wrong.
+  _saved_config "$1" 'saved.configDir && saved.configDir !== value' "$2"
+}
 
-  if [ -n "$DEVICE_NAME" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --device-name "$DEVICE_NAME" 2>/dev/null || true
+_rehearse() {
+  # _rehearse <ob argument>...
+  # Runs ob on a copy of its state, to learn whether it would succeed without
+  # changing anything. The copy goes on the state volume, not the /run tmpfs,
+  # because the sync database and logs can be large.
+  _copy="${XDG_CONFIG_HOME}/rehearsal"
+  rm -rf "$_copy" # left behind if an earlier start was killed
+  _rehearse_rc=0
+  if su-exec "${PUID}:${PGID}" mkdir -m 700 "$_copy" &&
+    run_child su-exec "${PUID}:${PGID}" cp -R "${XDG_CONFIG_HOME}/obsidian-headless" "$_copy/"; then
+    run_child su-exec "${PUID}:${PGID}" env XDG_CONFIG_HOME="$_copy" ob "$@" >/dev/null || _rehearse_rc=$?
+  else
+    echo "[obsidian-headless] ERROR: could not copy the sync state to ${_copy} to check the settings." >&2
+    _rehearse_rc=1
   fi
-  if [ -n "$CONFLICT_STRATEGY" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --conflict-strategy "$CONFLICT_STRATEGY" 2>/dev/null || true
+  rm -rf "$_copy"
+  return "$_rehearse_rc"
+}
+
+_apply_config() {
+  # _apply_config <vault-name or empty> <local-path>
+  _name="$1"; _path="$2"
+
+  # The environment is the source of truth, so every setting is always sent: an
+  # empty one with the value ob takes as its default. ob rejects "" for the
+  # conflict strategy and mode; for the filters it means no filter.
+  #
+  # ob queues only the server files a changed filter newly allows, so repeating
+  # the same values queues nothing.
+  #
+  # Each ob call saves its settings only if all of them are valid. A filter
+  # accepted before a later value is rejected may already have queued files in
+  # state.db, but ob sync drops queued files that the saved filters do not allow.
+  _config_dir="${CONFIG_DIR:-.obsidian}"
+  set -- sync-config --path "$_path" \
+    --device-name "$DEVICE_NAME" \
+    --conflict-strategy "${CONFLICT_STRATEGY:-merge}" \
+    --excluded-folders "$EXCLUDED_FOLDERS" \
+    --file-types "$FILE_TYPES" \
+    --mode "${SYNC_MODE:-bidirectional}" \
+    --configs "$SYNC_CONFIGS" \
+    --config-dir "$_config_dir"
+  _rc=0
+
+  # ob does not queue the server files a new config directory allows, and a
+  # two-way sync then takes the ones missing locally for deletions and deletes
+  # them from the server. Move with config syncing off: turning it back on
+  # below queues them.
+  #
+  # That is two calls, and the first saves the move whatever the second does. If
+  # the second were rejected, going back to the old settings would be another
+  # move, and queue files. So first check that every setting is valid.
+  if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
+    _rehearse "$@" || _rc=$?
+    [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
+      --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
   fi
-  if [ -n "$EXCLUDED_FOLDERS" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --excluded-folders "$EXCLUDED_FOLDERS" 2>/dev/null || true
+
+  [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob "$@" || _rc=$?
+  if [ "$_rc" -eq 0 ]; then
+    return 0
   fi
-  if [ -n "$FILE_TYPES" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --file-types "$FILE_TYPES" 2>/dev/null || true
+
+  # ob exits 3 when the path has no sync configuration.
+  if [ -z "$_name" ] && [ "$_rc" -eq 3 ]; then
+    echo "[obsidian-headless] ERROR: no vault has been configured at $_path, and VAULT_NAME is not set." >&2
+    echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
+    exit 1
   fi
-  if [ -n "$SYNC_MODE" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --mode "$SYNC_MODE" 2>/dev/null || true
+  if [ -n "$_name" ]; then
+    _which="vault '$_name'"
+  else
+    _which="the vault at $_path"
   fi
-  if [ -n "$SYNC_CONFIGS" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --configs "$SYNC_CONFIGS" 2>/dev/null || true
-  fi
-  if [ -n "$CONFIG_DIR" ]; then
-    su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" --config-dir "$CONFIG_DIR" 2>/dev/null || true
-  fi
+  echo "[obsidian-headless] ERROR: could not apply the settings for $_which — not syncing." >&2
+  echo "[obsidian-headless] Fix what ob reports above, usually an invalid value for a setting, then start the container again." >&2
+  exit 1
 }
 
 # ---------------------------------------------------------------------------
-# Enumerate configured vaults.
-#
-# Multi-vault: VAULT_NAME_1, VAULT_NAME_2, ... (with optional VAULT_PASSWORD_n
-# or VAULT_PASSWORD_n_FILE), each syncing to $VAULT_PATH/<vault name>.
-# Single-vault: VAULT_NAME (+ VAULT_PASSWORD), syncing to $VAULT_PATH itself.
+# Set up every configured vault.
 # ---------------------------------------------------------------------------
-VAULT_PATHS=""
+VAULT_COUNT=0
 
-if [ -n "${VAULT_NAME_1:-}" ]; then
-  if [ -n "${VAULT_NAME:-}" ]; then
-    echo "[obsidian-headless] WARNING: VAULT_NAME is ignored because numbered VAULT_NAME_1... vars are set." >&2
+_prepare_vault() {
+  # _prepare_vault <vault-name or empty> <local-path> <password-variable>
+  # VAULT_PASSWORD was loaded above; loading it twice would find both forms set.
+  [ "$3" = VAULT_PASSWORD ] || load_secret "$3"
+  if [ -n "$1" ]; then
+    eval "_vpass=\${$3:-}"
+    # shellcheck disable=SC2154 # assigned by the eval
+    _setup_vault "$1" "$_vpass" "$2"
   fi
-  _n=1
-  while :; do
-    eval "_vname=\${VAULT_NAME_${_n}:-}"
-    if [ -z "$_vname" ]; then
-      break
-    fi
-    file_env "VAULT_PASSWORD_${_n}"
-    eval "_vpass=\${VAULT_PASSWORD_${_n}:-}"
-    _vpath="${VAULT_PATH}/${_vname}"
-    _setup_vault "$_vname" "$_vpass" "$_vpath"
-    _apply_config "$_vpath"
-    VAULT_PATHS="${VAULT_PATHS}${_vpath}
-"
-    _n=$((_n + 1))
-  done
-else
-  if [ -n "$VAULT_NAME" ]; then
-    _setup_vault "$VAULT_NAME" "$VAULT_PASSWORD" "$VAULT_PATH"
-  fi
-  _apply_config "$VAULT_PATH"
-  VAULT_PATHS="${VAULT_PATH}
-"
+  _apply_config "$1" "$2"
+  VAULT_COUNT=$((VAULT_COUNT + 1))
+}
+
+if vaults_are_numbered && [ -n "${VAULT_NAME:-}" ]; then
+  echo "[obsidian-headless] WARNING: VAULT_NAME is ignored because numbered VAULT_NAME_1... vars are set." >&2
 fi
+each_vault _prepare_vault
 
 # ---------------------------------------------------------------------------
 # One-shot mode: run a single sync per vault, then exit.
 # ---------------------------------------------------------------------------
+_sync_once() {
+  # _sync_once <vault-name or empty> <local-path>
+  echo "[obsidian-headless] One-shot sync: $2"
+  run_child su-exec "${PUID}:${PGID}" ob sync --path "$2" || _sync_rc=1
+}
+
 if [ "$SYNC_ONESHOT" = "true" ]; then
-  _rc=0
-  while IFS= read -r _vpath; do
-    [ -z "$_vpath" ] && continue
-    echo "[obsidian-headless] One-shot sync: $_vpath"
-    su-exec "${PUID}:${PGID}" ob sync --path "$_vpath" || _rc=1
-  done <<EOF
-$VAULT_PATHS
-EOF
-  if [ "$_rc" -eq 0 ]; then
+  _sync_rc=0
+  each_vault _sync_once
+  if [ "$_sync_rc" -eq 0 ]; then
     echo "[obsidian-headless] One-shot sync complete."
   else
     echo "[obsidian-headless] One-shot sync finished with errors." >&2
   fi
-  exit "$_rc"
+  exit "$_sync_rc"
 fi
 
 # ---------------------------------------------------------------------------
 # Continuous sync.
 # Single vault: exec directly (no wrapper shell, clean signal handling).
-# Multiple vaults: one child per vault; if any dies, stop the rest and exit
+# Multiple vaults: one child per vault; if any exits, stop the rest and exit
 # non-zero so the restart policy restarts the container.
 # ---------------------------------------------------------------------------
-_count=$(printf '%s' "$VAULT_PATHS" | grep -c .)
+_become_sync() {
+  # _become_sync <vault-name or empty> <local-path>
+  supervisor_end
+  exec su-exec "${PUID}:${PGID}" ob sync --continuous --path "$2"
+}
 
-if [ "$_count" -le 1 ]; then
-  _vpath=$(printf '%s' "$VAULT_PATHS" | head -n1)
+_start_sync() {
+  # _start_sync <vault-name or empty> <local-path>
+  keep_running su-exec "${PUID}:${PGID}" ob sync --continuous --path "$2"
+}
+
+if [ "$VAULT_COUNT" -eq 1 ]; then
   echo "[obsidian-headless] Starting continuous sync..."
-  exec su-exec "${PUID}:${PGID}" ob sync --continuous --path "${_vpath:-$VAULT_PATH}"
+  each_vault _become_sync
 fi
 
-echo "[obsidian-headless] Starting continuous sync for ${_count} vaults..."
-PIDS=""
-while IFS= read -r _vpath; do
-  [ -z "$_vpath" ] && continue
-  su-exec "${PUID}:${PGID}" ob sync --continuous --path "$_vpath" &
-  PIDS="$PIDS $!"
-done <<EOF
-$VAULT_PATHS
-EOF
-
-_shutdown() {
-  echo "[obsidian-headless] Stopping sync processes..."
-  kill $PIDS 2>/dev/null || true
-  wait
-  exit 0
-}
-trap _shutdown TERM INT
-
-while :; do
-  for _pid in $PIDS; do
-    if ! kill -0 "$_pid" 2>/dev/null; then
-      echo "[obsidian-headless] ERROR: a sync process exited — stopping container for restart." >&2
-      kill $PIDS 2>/dev/null || true
-      wait
-      exit 1
-    fi
-  done
-  sleep 5
-done
+echo "[obsidian-headless] Starting continuous sync for ${VAULT_COUNT} vaults..."
+each_vault _start_sync
+supervise

@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+// Runs the real pgrep, then keeps only processes started by this sandbox, so
+// an unrelated `ob sync` on the host cannot make the healthcheck pass.
+const { spawnSync } = require('node:child_process');
+const { inSandbox } = require('../process-scope.js');
+
+const { SANDBOX, REAL_PGREP } = process.env;
+const [command, ...prefix] = JSON.parse(REAL_PGREP);
+const result = spawnSync(command, [...prefix, ...process.argv.slice(2)], { encoding: 'utf8' });
+if (result.error || result.status > 1) {
+  process.stderr.write(String(result.error ?? result.stderr));
+  process.exit(2);
+}
+const pids = result.stdout.split('\n').map((line) => parseInt(line, 10));
+// Our own command line contains the pattern too; the real pgrep skips itself.
+const matches = pids.filter((pid) => pid && pid !== process.pid && inSandbox(pid, SANDBOX));
+if (matches.length) console.log(matches.join('\n'));
+process.exit(matches.length ? 0 : 1);
