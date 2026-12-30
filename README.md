@@ -64,7 +64,7 @@ VAULT_NAME=My Vault
 VAULT_HOST_PATH=./vault
 ```
 
-See [Environment Variables](#environment-variables) for all options.
+See [Environment Variables](#environment-variables) for all options, or [Multi-Vault Mode](#multi-vault-mode) to sync several vaults. You don't need to edit `compose.yml` for either.
 
 ---
 
@@ -109,6 +109,14 @@ docker compose logs -f
 | `CONFIG_DIR` | No | `.obsidian` | Vault config directory name |
 | `GHCR_REPO` | No | — | Override image repository when self-building |
 
+### How Compose uses `.env`
+
+`compose.yml` passes every variable in `.env` to the container. Without a `.env` file, `docker compose` stops with an error.
+
+`.env` is the only source of container settings. **Shell variables do not override it:** `VAULT_NAME=x docker compose up` used to change the vault and no longer does. Edit `.env` instead, or for a single run pass `-e` to `docker compose run`, as in [One-Shot Mode](#one-shot-mode). `VAULT_HOST_PATH` and `GHCR_REPO` are used by `compose.yml` itself, so the shell can still override those.
+
+Put values containing `$` in single quotes, for example `VAULT_PASSWORD='pa$sword'` ([why](#end-to-end-encryption-vault_password)).
+
 ### Sync settings
 
 The environment controls `DEVICE_NAME`, `CONFLICT_STRATEGY`, `EXCLUDED_FOLDERS`, `FILE_TYPES`, `SYNC_MODE`, `SYNC_CONFIGS` and `CONFIG_DIR`. They are applied to every vault on each start, and one that is unset or empty goes back to the default above.
@@ -123,13 +131,15 @@ The environment controls `DEVICE_NAME`, `CONFLICT_STRATEGY`, `EXCLUDED_FOLDERS`,
 
 ## Multi-Vault Mode
 
-To sync more than one vault from a single container, use numbered variables instead of `VAULT_NAME`:
+To sync more than one vault from a single container, use numbered variables in `.env` instead of `VAULT_NAME`:
 
 ```env
 VAULT_NAME_1=Personal
 VAULT_NAME_2=Work
-VAULT_PASSWORD_2=work-vault-e2e-password
+VAULT_PASSWORD_2='work-pa$sword'
 ```
+
+Number the vaults from 1 without gaps: vaults after a missing number are not synced. Only end-to-end encrypted vaults need a password, either as `VAULT_PASSWORD_<n>` or from a file with [`VAULT_PASSWORD_<n>_FILE`](#secrets-_file-variables). Put a password containing `$` in single quotes.
 
 Each vault syncs to a subdirectory of the vault volume named after the vault (e.g. `./vault/Personal`, `./vault/Work`). Shared settings (`DEVICE_NAME`, `CONFLICT_STRATEGY`, `SYNC_MODE`, etc.) apply to every vault. If any vault's sync process exits, the container stops the others straight away and exits non-zero, so the restart policy can bring everything back up.
 
@@ -286,7 +296,7 @@ Or, better, provide it as a Docker secret via `VAULT_PASSWORD_FILE` so it never 
 Images are published to the GitHub Container Registry on every push to `main`, and automatically whenever a new `obsidian-headless` version is released on npm (a daily workflow checks and rebuilds). Version-tagged images (`:0.0.12`, `:0.0`) pin the exact `obsidian-headless` version baked into the image.
 
 ```yaml
-# docker-compose.yml already points to:
+# compose.yml already points to:
 image: ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
 ```
 
@@ -296,7 +306,7 @@ image: ghcr.io/crosbyh/obsidian-headless-sync-docker:latest
 docker build -t obsidian-headless-sync-docker .
 ```
 
-Then update `docker-compose.yml` to use `image: obsidian-headless-sync-docker`.
+Then update `compose.yml` to use `image: obsidian-headless-sync-docker`.
 
 ---
 
@@ -421,14 +431,14 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.
-- If the password contains a `$` character, make sure it's wrapped in single quotes in `.env` (e.g. `VAULT_PASSWORD='pa$sword'`), otherwise Compose's variable interpolation will silently truncate it. Run `docker compose config` and check the resolved `VAULT_PASSWORD` value matches what you expect.
+- If the password contains a `$` character, make sure it's wrapped in single quotes in `.env` (e.g. `VAULT_PASSWORD='pa$sword'`), otherwise Compose's variable interpolation will silently truncate it. Run `docker compose config` and check the resolved `VAULT_PASSWORD` value matches what you expect. The output shows each literal `$` as `$$`.
 
 **Vault files owned by wrong user / permission denied**
 - Set `PUID` and `PGID` in `.env` to the UID/GID of the host user who should own the files (`id` will show your current values).
 - For rootless Docker, set both to `0`.
 
 **Sync stops after a while**
-- The `restart: unless-stopped` policy in `docker-compose.yml` will restart the container automatically.
+- The `restart: unless-stopped` policy in `compose.yml` will restart the container automatically.
 
 **Token expired / login required**
 - Re-run the `get-token` step, update `OBSIDIAN_AUTH_TOKEN` in `.env`, and restart: `docker compose up -d`
@@ -438,10 +448,10 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 ## Running the Tests
 
 ```bash
-node --test tests/*.test.js tests/contract/*.test.js
+node --test tests/*.test.js tests/contract/*.test.js tests/compose/*.test.js
 ```
 
-This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. It needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
+This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. The Compose tests need `docker compose`, but no running Docker daemon; leave them out if you don't have it. The rest needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 

@@ -6,8 +6,7 @@ set -e
 # shellcheck source=supervisor.sh
 . "$(dirname "$0")/supervisor.sh"
 
-# Default here, not only in compose.yml: without it ob falls back to the
-# container hostname, so every recreate shows up as a new device in Sync history.
+# Without a default, ob falls back to the container hostname, so every recreate shows up as a new device in Sync history.
 DEVICE_NAME="${DEVICE_NAME:-obsidian-docker}"
 
 _setup_home() {
@@ -41,7 +40,13 @@ case "$1" in
 esac
 
 # From here a stop signal ends startup. As PID 1 the shell would ignore it.
-supervisor_init
+# Stopping is how a continuous sync normally ends. A one-shot run that is stopped
+# has not synced every vault, so it exits with 128 + the signal number.
+if [ "$SYNC_ONESHOT" = "true" ]; then
+  supervisor_init 143 130
+else
+  supervisor_init 0 0
+fi
 
 # ---------------------------------------------------------------------------
 # Validate required env vars
