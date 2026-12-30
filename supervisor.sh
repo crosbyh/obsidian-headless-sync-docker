@@ -2,7 +2,9 @@
 # Runs the container's long commands so that a stop signal, or a sync process
 # exiting, is acted on at once. Sourced by entrypoint.sh after vaults.sh.
 #
-#   supervisor_init             react to SIGTERM and SIGINT from now on
+#   supervisor_init <term-code> <int-code>
+#                               react to signals from now on: exit with
+#                               <term-code> on SIGTERM, <int-code> on SIGINT
 #   run_child <command>...      run a command and return its status. Not to be
 #                               used after keep_running: it forgets the children
 #                               that started, so they would not be stopped
@@ -12,20 +14,21 @@
 #   supervisor_end              back to default signals, before an exec
 #
 # On a signal, every child gets SIGTERM (background processes may ignore
-# SIGINT), and once they have all finished the script exits: with 0 if syncing
-# was to go on until stopped, or 128 + the signal number in one-shot mode,
-# where not every vault has been synced.
+# SIGINT), and once they have all finished the script exits with the code that
+# supervisor_init was given for that signal.
 
 _children=""
 _starting=""
-_pending_signal=""
+_pending_exit=""
 
 supervisor_init() {
+  _term_code="$1"
+  _int_code="$2"
   # Beside HOME, not in it: a user process could replace files in HOME.
   _stopping_file="${HOME}.stopping"
   rm -f "$_stopping_file"
-  trap '_on_signal 15' TERM
-  trap '_on_signal 2' INT
+  trap '_on_signal "$_term_code"' TERM
+  trap '_on_signal "$_int_code"' INT
 }
 
 supervisor_end() {
@@ -35,16 +38,14 @@ supervisor_end() {
 # The trap does the stopping itself. If it only set a flag, a signal between a
 # check of that flag and `wait` would go unnoticed until a child exited.
 _on_signal() {
+  # _on_signal <exit-code>
   if [ -n "$_starting" ]; then
-    _pending_signal="$1" # _start_child acts on it once it knows the pid
+    _pending_exit="$1" # _start_child acts on it once it knows the pid
     return 0
   fi
   echo "[obsidian-headless] Stopping..."
   _stop_children
-  if [ "$SYNC_ONESHOT" = "true" ]; then
-    exit $((128 + $1))
-  fi
-  exit 0
+  exit "$1"
 }
 
 _stop_children() {
@@ -75,7 +76,7 @@ _start_child() {
   } 3<&0
   _children="$_children $!"
   _starting=""
-  [ -z "$_pending_signal" ] || _on_signal "$_pending_signal"
+  [ -z "$_pending_exit" ] || _on_signal "$_pending_exit"
 }
 
 run_child() {
