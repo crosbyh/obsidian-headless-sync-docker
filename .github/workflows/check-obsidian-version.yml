@@ -36,28 +36,23 @@ jobs:
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Get latest repo tag
-        id: tag
-        run: |
-          LATEST=$(git tag --sort=-version:refname | head -n1)
-          # Default to 0.0.0 when no tags exist yet
-          LATEST=${LATEST:-v0.0.0}
-          # Strip leading 'v' for comparison
-          echo "version=${LATEST#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Compare versions
+      - name: Compare with the newest version tag
         id: compare
+        env:
+          VERSION: ${{ steps.npm.outputs.version }}
+        run: |
+          set -euo pipefail
+          git tag | node .github/scripts/release.js check | tee -a "$GITHUB_OUTPUT"
+
+      - name: Write job summary
         run: |
           NPM_VER="${{ steps.npm.outputs.version }}"
-          TAG_VER="${{ steps.tag.outputs.version }}"
-          if [[ "${NPM_VER}" == "${TAG_VER}" ]]; then
-            echo "Already up to date (${NPM_VER}). No build needed."
-            echo "new_version=" >> "$GITHUB_OUTPUT"
+          TAG_VER="${{ steps.compare.outputs.newest_tag }}"
+          NEW_VER="${{ steps.compare.outputs.new_version }}"
+          if [[ -z "${NEW_VER}" ]]; then
             BUILD_STATUS="✅ Already up to date — no build triggered"
           else
-            echo "New version detected: ${NPM_VER} (was ${TAG_VER}) — triggering build"
-            echo "new_version=${NPM_VER}" >> "$GITHUB_OUTPUT"
-            BUILD_STATUS="🚀 New version detected — building \`v${NPM_VER}\` (tag pushed after a successful build)"
+            BUILD_STATUS="🚀 New version detected — building \`v${NEW_VER}\` (tag pushed after a successful build)"
           fi
           {
             echo "## 🔍 obsidian-headless Version Check"
@@ -65,7 +60,7 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| **npm version** | \`${NPM_VER}\` |"
-            echo "| **Repo tag** | \`${TAG_VER}\` |"
+            echo "| **Repo tag** | \`${TAG_VER:-none}\` |"
             echo "| **Status** | ${BUILD_STATUS} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
