@@ -24,7 +24,7 @@ podman run --rm -it ghcr.io/crosbyh/obsidian-headless-sync-docker:latest get-tok
 
 Copy the printed `OBSIDIAN_AUTH_TOKEN` value — you'll need it in step 3.
 
-> **Note:** The token persists until you explicitly log out or revoke it from your Obsidian account. You only need to run this once per machine (or per token rotation).
+> **Note:** The token persists until you explicitly log out or revoke it from your Obsidian account. You only need to run this once per machine, or to [replace the token](#rotating-the-token).
 
 ---
 
@@ -209,6 +209,26 @@ VAULT_PASSWORD_FILE=/run/secrets/vault_password
 **Docker Swarm:** the same `_FILE` variables work with Swarm-managed secrets — create them with `docker secret create obsidian_token -` and reference them by `external: true` in the stack file; they mount at `/run/secrets/<name>` just like file-based secrets.
 
 **Podman:** `podman secret create` + `podman run --secret obsidian_token,mode=0400` mounts the secret at `/run/secrets/obsidian_token`, so the same `_FILE` values apply.
+
+---
+
+## Rotating the token
+
+`get-token` always asks you to log in and prints a new token, even when the container already has one, so your existing settings can stay in place:
+
+```bash
+docker compose run --rm obsidian-sync get-token
+```
+
+If Compose cannot start the container, for example because the secret file is missing, use the `docker run` or `podman run` command from [Step 1](#step-1--get-your-auth-token-one-time) instead. It needs no settings.
+
+Then put the new token where the old one was, and recreate the container so it is read:
+
+- **`.env`:** update `OBSIDIAN_AUTH_TOKEN`, then run `docker compose up -d`.
+- **Secret file:** replace the file's contents with the new token, then run `docker compose up -d --force-recreate`. Compose does not notice a changed secret file by itself.
+- **Podman quadlet:** update `obsidian-sync.env`, or replace the Podman secret, then run `systemctl --user restart obsidian-sync`.
+
+If the login fails, no token is printed and the one you have is left alone. `get-token` does not sign out the old token.
 
 ---
 
@@ -437,7 +457,7 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 - The `restart: unless-stopped` policy in `compose.yml` will restart the container automatically.
 
 **Token expired / login required**
-- Re-run the `get-token` step, update `OBSIDIAN_AUTH_TOKEN` in `.env`, and restart: `docker compose up -d`
+- Get a new token and recreate the container: see [Rotating the token](#rotating-the-token).
 
 ---
 
@@ -447,7 +467,7 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 node --test tests/*.test.js tests/contract/*.test.js tests/compose/*.test.js
 ```
 
-This runs the real startup and healthcheck scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. The Compose tests need `docker compose`, but no running Docker daemon; leave them out if you don't have it. The rest needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
+This runs the real startup, healthcheck and `get-token` scripts against a stub `ob`. The contract tests need a real `ob` and are skipped without one. The Compose tests need `docker compose`, but no running Docker daemon; leave them out if you don't have it. The rest needs Linux and Node 22+, but not root, Docker or an Obsidian account. Install `busybox` to test with the same shell as the image, and `pgrep` (`procps` on Debian and Ubuntu) if your BusyBox does not include it. See [tests/README.md](tests/README.md) for how to provide it and how to add a test.
 
 ---
 

@@ -4,7 +4,7 @@
 node --test tests/*.test.js tests/contract/*.test.js
 ```
 
-The tests run `entrypoint.sh` and `healthcheck.sh` as real processes and check what is visible from outside: the `ob` commands issued, output, exit codes and which processes survive. They need Linux, Node 22+ and `pgrep`. BusyBox provides `pgrep` on Alpine but not on Debian or Ubuntu, where it comes from the `procps` package. With `busybox` installed they use its shell and utilities, as the image does; without it they warn and use the system `sh`. Set `REQUIRE_BUSYBOX=1` (as CI does) to fail instead.
+The tests run `entrypoint.sh`, `healthcheck.sh` and `get-token.sh` as real processes and check what is visible from outside: the `ob` commands issued, output, exit codes and which processes survive. They need Linux, Node 22+ and `pgrep`. BusyBox provides `pgrep` on Alpine but not on Debian or Ubuntu, where it comes from the `procps` package. With `busybox` installed they use its shell and utilities, as the image does; without it they warn and use the system `sh`. Set `REQUIRE_BUSYBOX=1` (as CI does) to fail instead.
 
 CI runs them in the Dockerfile's base image before anything is built or pushed.
 
@@ -19,7 +19,9 @@ npm install --prefix /tmp/ob obsidian-headless@0.0.14
 REAL_OB=/tmp/ob/node_modules/.bin/ob node --test tests/contract/*.test.js
 ```
 
-CI runs them in the image it has just built, before pushing it, so a new `ob` version that behaves differently is not published. A `REAL_OB` that does not exist or is a relative path is an error, not a skip.
+CI runs them in the image it has just built, before pushing it, so a new `ob` version that behaves differently is not published. It also runs `get-token` with the real `ob login`. `fake-account.js` replaces the network inside `ob`, so nothing is sent to Obsidian.
+
+A `REAL_OB` that does not exist or is a relative path is an error, not a skip.
 
 ## Compose tests
 
@@ -44,9 +46,9 @@ test('exits non-zero when setup fails', async (t) => {
 });
 ```
 
-- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, and `ob sync --continuous` runs until SIGTERM or SIGINT. A rule with `runs: true` makes any call do that, then take `stopsAfter` ms to finish and end with `exit`; `box.stopped()` lists the calls that got that far.
+- `box.ob({ when, stdout, stderr, exit })` sets the result of `ob` calls whose arguments include every word in `when`. The first matching rule wins. Declare rules before starting the script. Without a rule `ob` succeeds, and `ob sync --continuous` runs until SIGTERM or SIGINT. A rule with `runs: true` makes any call do that, then take `stopsAfter` ms to finish and end with `exit`; `box.stopped()` lists the calls that got that far. A `login` rule with `token` saves that token, unless there is already one, as the real `ob` does; `box.savedToken()` reads it.
 - `box.signalAtStart(text, 'TERM')` signals the entrypoint the moment it starts a command containing `text`. Set `box.stdin` to a file to use it as standard input.
-- `box.entrypoint(env, args)` and `box.healthcheck(env)` return at once with `pid`, `kill(signal)` and a `done` promise. The host environment is not inherited; pass `undefined` to unset a default.
+- `box.entrypoint(env, ['get-token'])` runs the helper. `box.entrypoint(env, args)` and `box.healthcheck(env)` return at once with `pid`, `kill(signal)` and a `done` promise. The host environment is not inherited; pass `undefined` to unset a default.
 - `box.argvs('sync-config')` lists calls with argument boundaries intact. `box.calls()` adds the environment, user, standard input and pid. `box.settings(vaultPath)` merges `sync-config` options, however many calls carried them.
 - `box.signals()` lists signals running `ob` calls received, and `box.processes()` lists anything still running.
 
