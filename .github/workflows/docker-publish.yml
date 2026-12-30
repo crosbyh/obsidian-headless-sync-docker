@@ -36,7 +36,7 @@ jobs:
 
       # Run in the image's own base, so the scripts meet the same BusyBox shell
       # and utilities they are published with, as an unprivileged user.
-      - name: Run startup and healthcheck tests
+      - name: Run the tests
         run: |
           set -euo pipefail
           BASE_IMAGE=$(sed -n 's/^FROM //p' Dockerfile)
@@ -59,31 +59,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          # Full history so the latest version tag is visible for CLI pinning
+          # Full history so every version tag is visible to the release plan
           fetch-depth: 0
 
-      # Pin the obsidian-headless version for every build: the explicit input
-      # when given (version-check / manual runs), otherwise the newest repo
-      # tag — so a code push rebuilds the already-released CLI version instead
-      # of silently floating to whatever npm 'latest' is that day.
-      - name: Resolve obsidian-headless version to build
-        id: cliver
+      # The version is always pinned: the explicit input when given
+      # (version-check / manual runs), otherwise the newest repo tag, so a code
+      # push rebuilds the already-released CLI version instead of silently
+      # floating to whatever npm 'latest' is that day.
+      - name: Decide the version to build and the tags to publish
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ -n "${{ inputs.version }}" ]]; then
-            VERSION="${{ inputs.version }}"
-          else
-            VERSION=$(git tag --sort=-version:refname | head -n1)
-            VERSION="${VERSION#v}"
-          fi
-          echo "version=${VERSION:-latest}" >> "$GITHUB_OUTPUT"
-
-      - name: Parse major.minor from version input
-        if: inputs.version
-        id: ver
-        run: |
-          MM=$(echo "${{ inputs.version }}" | cut -d. -f1-2)
-          echo "major_minor=${MM}" >> "$GITHUB_OUTPUT"
+          git tag | node .github/scripts/release.js plan | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up QEMU (multi-platform support)
         uses: docker/setup-qemu-action@v4
@@ -92,7 +81,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
+        if: steps.plan.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -104,15 +93,12 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # latest is only ever published when the plan lists it.
+          flavor: latest=false
+          # The pr tag names the build in the summary; it is never pushed.
           tags: |
             type=ref,event=pr
-            type=raw,value=latest,enable=${{ github.event_name != 'pull_request' && !inputs.version }}
-            type=semver,pattern={{version}},enable=${{ !inputs.version }}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ !inputs.version }}
-            type=sha,prefix=sha-,enable=${{ github.event_name != 'pull_request' && !inputs.version }}
-            type=raw,value=latest,enable=${{ inputs.version != '' }}
-            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
-            type=raw,value=${{ steps.ver.outputs.major_minor }},enable=${{ inputs.version != '' }}
+            ${{ steps.plan.outputs.tags }}
 
       # Build the amd64 image locally first and scan it before anything is
       # pushed; the multi-arch push below reuses the layer cache.
@@ -124,7 +110,7 @@ jobs:
           load: true
           tags: obsidian-headless-sync:scan
           build-args: |
-            OBSIDIAN_HEADLESS_VERSION=${{ steps.cliver.outputs.version }}
+            OBSIDIAN_HEADLESS_VERSION=${{ steps.plan.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -180,16 +166,16 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ steps.plan.outputs.publish == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            OBSIDIAN_HEADLESS_VERSION=${{ steps.cliver.outputs.version }}
+            OBSIDIAN_HEADLESS_VERSION=${{ steps.plan.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: steps.plan.outputs.publish == 'true'
         uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
@@ -198,7 +184,7 @@ jobs:
       - name: Write job summary
         run: |
           {
-            if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            if [[ "${{ steps.plan.outputs.publish }}" != "true" ]]; then
               echo "## 🐳 Docker Image Built (PR — not pushed)"
             else
               echo "## 🐳 Docker Image Published"
@@ -207,10 +193,10 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| **Image** | \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\` |"
-            echo "| **obsidian-headless** | \`${{ steps.cliver.outputs.version }}\` |"
+            echo "| **obsidian-headless** | \`${{ steps.plan.outputs.version }}\` |"
             echo "| **Platforms** | \`linux/amd64\`, \`linux/arm64\` |"
             echo "| **Security scan** | Trivy SARIF uploaded to Security tab |"
-            if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            if [[ "${{ steps.plan.outputs.publish }}" == "true" ]]; then
               echo "| **Digest** | \`${{ steps.build.outputs.digest }}\` |"
               echo "| **Attestation** | ✅ SLSA provenance attached |"
             fi
