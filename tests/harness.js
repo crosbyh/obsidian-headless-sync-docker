@@ -85,8 +85,9 @@ class Sandbox {
   // Decide how matching `ob` calls end: { when: [words], stdout, stderr, exit },
   // or with `runs: true`, that they run until SIGTERM or SIGINT and then take
   // `stopsAfter` ms to finish, or with `waitsFor: file`, once that file exists.
-  // Earlier rules win. Without a rule, `ob` succeeds silently and
-  // `ob sync --continuous` runs until SIGTERM or SIGINT.
+  // Earlier rules win. Without a rule, `ob` succeeds silently, `ob sync-status
+  // --json` reports some other vault, and `ob sync --continuous` runs until
+  // SIGTERM or SIGINT.
   ob(rule) {
     this.rules.push(rule);
   }

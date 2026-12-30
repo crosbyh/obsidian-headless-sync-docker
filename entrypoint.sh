@@ -72,27 +72,69 @@ echo "[obsidian-headless] Running as UID=${PUID} GID=${PGID}"
 # ---------------------------------------------------------------------------
 # Vault setup + optional sync config, applied per vault path
 # ---------------------------------------------------------------------------
-_saved_config() {
-  # _saved_config <local-path> <condition> <value>
-  # Tests what ob has saved for <local-path>: <condition> is JavaScript, given
-  # the saved settings as `saved` and <value> as `value`. False when ob has no
-  # sync config for the path, or its E2E key is missing.
-  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$1" --json 2>/dev/null) || return 1
-  printf '%s' "$_status" | VALUE="$3" node -e '
-    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-      const saved = JSON.parse(s), value = process.env.VALUE;
-      process.exit('"$2"' ? 0 : 1);
-    });' 2>/dev/null
+_describe_vault() {
+  # _describe_vault <vault-name or empty> <local-path>
+  if [ -n "$1" ]; then
+    echo "vault '$1'"
+  else
+    echo "the vault at $2"
+  fi
 }
 
-_vault_configured() {
-  # _vault_configured <remote-vault-name-or-id> <local-path>
-  # Comparing the name/id catches a changed VAULT_NAME.
-  _saved_config "$2" 'saved.vaultName === value || saved.vaultId === value' "$1"
+_read_saved_state() {
+  # _read_saved_state <vault-name, vault-id or empty> <local-path>
+  # Asks ob once what it has saved for <local-path>, and sets:
+  #   _configured         1 if that is a working config for the given vault (any
+  #                       vault, if none is given), or empty if setup must run
+  #   _config_dir_moves   1 if it has another config directory than CONFIG_DIR.
+  #                       Not updated by setup, where a needless move is harmless
+  # Exits if it cannot tell: setup would rewrite a config that may be fine.
+  _configured=""
+  _config_dir_moves=""
+
+  # Beside HOME, not in it: a user process could replace files in HOME.
+  _status_err="${HOME}.sync-status"
+  # Created first, because the shell may report a failed redirection as 2, which
+  # would be taken for ob's own exit code. Here it ends startup.
+  true > "$_status_err"
+  _status_rc=0
+  _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$2" --json 2>"$_status_err") || _status_rc=$?
+
+  # What ob's exit codes mean. Real ob is checked against this in tests/contract.
+  case "$_status_rc" in
+    0)
+      # Comparing the name/id catches a changed VAULT_NAME.
+      if _answers=$(printf '%s' "$_status" | VAULT="$1" DIR="${CONFIG_DIR:-.obsidian}" node -e '
+        const { VAULT, DIR } = process.env;
+        const { vaultName, vaultId, configDir } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        if (!vaultName && !vaultId) process.exit(1);
+        if (!VAULT || vaultName === VAULT || vaultId === VAULT) console.log("configured");
+        if (configDir && configDir !== DIR) console.log("moves");
+      ' 2>/dev/null); then
+        case "$_answers" in *configured*) _configured=1 ;; esac
+        case "$_answers" in *moves*) _config_dir_moves=1 ;; esac
+        return 0
+      fi
+      ;;
+    2 | 3) # 2: the end-to-end encryption key is missing, 3: no config for the path
+      [ -z "$1" ] || return 0
+      cat "$_status_err" >&2
+      echo "[obsidian-headless] ERROR: no vault has been configured at $2, and VAULT_NAME is not set." >&2
+      echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
+      exit 1
+      ;;
+  esac
+
+  echo "[obsidian-headless] ERROR: could not tell whether $(_describe_vault "$1" "$2") is already set up — not syncing." >&2
+  echo "[obsidian-headless] ob sync-status exited with ${_status_rc} and reported:" >&2
+  cat "$_status_err" >&2 || true
+  printf '%s\n' "$_status" >&2
+  exit 1
 }
 
 _setup_vault() {
   # _setup_vault <remote-vault-name> <password> <local-path>
+  # Call _read_saved_state first.
   _name="$1"; _pass="$2"; _path="$3"
 
   mkdir -p "$_path"
@@ -102,7 +144,7 @@ _setup_vault() {
   # configs/file types/excluded folders), so re-running it on every start
   # makes the following sync-config calls re-queue every newly-allowed server
   # file as a pending download — clobbering local edits. Only run it once.
-  if _vault_configured "$_name" "$_path"; then
+  if [ -n "$_configured" ]; then
     echo "[obsidian-headless] Vault '$_name' already configured at $_path — skipping setup"
     return 0
   fi
@@ -123,12 +165,6 @@ _setup_vault() {
     fi
     exit 1
   fi
-}
-
-_config_dir_changed() {
-  # _config_dir_changed <local-path> <config-dir>
-  # False when ob cannot tell: ob sync-config reports what is wrong.
-  _saved_config "$1" 'saved.configDir && saved.configDir !== value' "$2"
 }
 
 _rehearse() {
@@ -152,6 +188,7 @@ _rehearse() {
 
 _apply_config() {
   # _apply_config <vault-name or empty> <local-path>
+  # Call _read_saved_state first.
   _name="$1"; _path="$2"
 
   # The environment is the source of truth, so every setting is always sent: an
@@ -183,7 +220,7 @@ _apply_config() {
   # That is two calls, and the first saves the move whatever the second does. If
   # the second were rejected, going back to the old settings would be another
   # move, and queue files. So first check that every setting is valid.
-  if [ -n "$SYNC_CONFIGS" ] && _config_dir_changed "$_path" "$_config_dir"; then
+  if [ -n "$SYNC_CONFIGS" ] && [ -n "$_config_dir_moves" ]; then
     _rehearse "$@" || _rc=$?
     [ "$_rc" -ne 0 ] || run_child su-exec "${PUID}:${PGID}" ob sync-config --path "$_path" \
       --configs "" --config-dir "$_config_dir" >/dev/null || _rc=$?
@@ -194,18 +231,7 @@ _apply_config() {
     return 0
   fi
 
-  # ob exits 3 when the path has no sync configuration.
-  if [ -z "$_name" ] && [ "$_rc" -eq 3 ]; then
-    echo "[obsidian-headless] ERROR: no vault has been configured at $_path, and VAULT_NAME is not set." >&2
-    echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
-    exit 1
-  fi
-  if [ -n "$_name" ]; then
-    _which="vault '$_name'"
-  else
-    _which="the vault at $_path"
-  fi
-  echo "[obsidian-headless] ERROR: could not apply the settings for $_which — not syncing." >&2
+  echo "[obsidian-headless] ERROR: could not apply the settings for $(_describe_vault "$_name" "$_path") — not syncing." >&2
   echo "[obsidian-headless] Fix what ob reports above, usually an invalid value for a setting, then start the container again." >&2
   exit 1
 }
@@ -219,6 +245,7 @@ _prepare_vault() {
   # _prepare_vault <vault-name or empty> <local-path> <password-variable>
   # VAULT_PASSWORD was loaded above; loading it twice would find both forms set.
   [ "$3" = VAULT_PASSWORD ] || load_secret "$3"
+  _read_saved_state "$1" "$2"
   if [ -n "$1" ]; then
     eval "_vpass=\${$3:-}"
     # shellcheck disable=SC2154 # assigned by the eval
