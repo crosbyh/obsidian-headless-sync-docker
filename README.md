@@ -475,9 +475,16 @@ Your vault files remain on disk at `VAULT_HOST_PATH`.
 **"no vault has been configured at ..., and VAULT_NAME is not set"**
 - `VAULT_NAME` can only be left out once a vault has been set up. Set it in `.env` and run `docker compose up -d`. If you had already set one up, check that the `/data` volume is still mounted.
 
+**"the encryption key for the vault at ... is missing"**
+- The vault has to be set up again, which needs its name. Set `VAULT_NAME` in `.env`, and `VAULT_PASSWORD` if the vault uses end-to-end encryption, then run `docker compose up -d`.
+
 **"could not tell whether vault ... is already set up"**
 - `ob sync-status` failed unexpectedly or gave an answer that makes no sense, so the container stopped before changing anything. Running setup again could overwrite local edits. What `ob` reported is printed below the error.
-- Check that the `/data` volume is mounted, readable and not full, then start the container again.
+- If the error names a `config.json`, that saved vault config is empty, damaged or unreadable. `ob` treats such a file as if it did not exist, so the container cannot tell which vault it belongs to. Restore it from a backup of the `/data` volume. Without a backup, first copy any local edits you want to keep, because the vault is then set up again and server files may replace them. Then remove the file, using the path from the error:
+  ```bash
+  docker compose run --rm obsidian-sync rm -f /data/config/obsidian-headless/sync/<vault id>/config.json
+  ```
+- Otherwise check that the `/data` volume is mounted, readable and not full, then start the container again.
 
 **"Failed to validate password" on setup**
 - Your vault has end-to-end encryption enabled. Set `VAULT_PASSWORD` in `.env` to the encryption password from **Obsidian → Settings → Sync**. This is distinct from your Obsidian account password.

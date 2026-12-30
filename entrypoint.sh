@@ -6,7 +6,8 @@ set -e
 # shellcheck source=supervisor.sh
 . "$(dirname "$0")/supervisor.sh"
 
-# Without a default, ob falls back to the container hostname, so every recreate shows up as a new device in Sync history.
+# Without a default, ob falls back to the container hostname, so every recreate
+# shows up as a new device in Sync history.
 DEVICE_NAME="${DEVICE_NAME:-obsidian-docker}"
 
 _setup_home() {
@@ -83,6 +84,33 @@ _describe_vault() {
   fi
 }
 
+_check_saved_configs() {
+  # Prints what is wrong with each vault config ob has saved but cannot use, and
+  # fails if there are any. Runs as ob's user, because root may read more. Never
+  # prints the parser's own message, which can quote the file's encryption key.
+  su-exec "${PUID}:${PGID}" node -e '
+    const fs = require("fs");
+    const problem = (path, what) => { console.log(path + ": " + what); process.exitCode = 1; };
+    const read = (path, how) => {
+      try {
+        return how(path, "utf8");
+      } catch ({ code }) {
+        // ENOTDIR: a stray file where a vault directory would be.
+        if (code !== "ENOENT" && code !== "ENOTDIR") problem(path, "cannot be read (" + code + ")");
+      }
+    };
+    const dir = process.env.XDG_CONFIG_HOME + "/obsidian-headless/sync";
+    for (const id of read(dir, fs.readdirSync) ?? []) {
+      const file = dir + "/" + id + "/config.json";
+      const text = read(file, fs.readFileSync);
+      if (text === undefined) continue;
+      let config;
+      try { config = JSON.parse(text); } catch {}
+      if (!config) problem(file, "is empty, cut off or damaged");
+    }
+  '
+}
+
 _read_saved_state() {
   # _read_saved_state <vault-name, vault-id or empty> <local-path>
   # Asks ob once what it has saved for <local-path>, and sets:
@@ -90,7 +118,8 @@ _read_saved_state() {
   #                       vault, if none is given), or empty if setup must run
   #   _config_dir_moves   1 if it has another config directory than CONFIG_DIR.
   #                       Not updated by setup, where a needless move is harmless
-  # Exits if it cannot tell: setup would rewrite a config that may be fine.
+  # Exits if it cannot tell: setup would rewrite a config that may be fine. Also
+  # exits if setup must run but no vault is given.
   _configured=""
   _config_dir_moves=""
 
@@ -100,6 +129,7 @@ _read_saved_state() {
   # would be taken for ob's own exit code. Here it ends startup.
   true > "$_status_err"
   _status_rc=0
+  _config_problems=""
   _status=$(su-exec "${PUID}:${PGID}" ob sync-status --path "$2" --json 2>"$_status_err") || _status_rc=$?
 
   # What ob's exit codes mean. Real ob is checked against this in tests/contract.
@@ -118,12 +148,21 @@ _read_saved_state() {
         return 0
       fi
       ;;
-    2 | 3) # 2: the end-to-end encryption key is missing, 3: no config for the path
+    2) # the end-to-end encryption key is missing
       [ -z "$1" ] || return 0
       cat "$_status_err" >&2
-      echo "[obsidian-headless] ERROR: no vault has been configured at $2, and VAULT_NAME is not set." >&2
-      echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
+      echo "[obsidian-headless] ERROR: the encryption key for the vault at $2 is missing, so it must be set up again, and VAULT_NAME is not set." >&2
+      echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, and VAULT_PASSWORD if it uses end-to-end encryption, then start the container again." >&2
       exit 1
+      ;;
+    3) # no config for the path, or none that ob could read: it does not say which
+      if _config_problems=$(_check_saved_configs); then
+        [ -z "$1" ] || return 0
+        cat "$_status_err" >&2
+        echo "[obsidian-headless] ERROR: no vault has been configured at $2, and VAULT_NAME is not set." >&2
+        echo "[obsidian-headless] Set VAULT_NAME to the name of your remote vault, then start the container again." >&2
+        exit 1
+      fi
       ;;
   esac
 
@@ -131,6 +170,11 @@ _read_saved_state() {
   echo "[obsidian-headless] ob sync-status exited with ${_status_rc} and reported:" >&2
   cat "$_status_err" >&2 || true
   printf '%s\n' "$_status" >&2
+  if [ -n "$_config_problems" ]; then
+    echo "[obsidian-headless] It may be set up, because ob cannot use this saved vault config:" >&2
+    printf '%s\n' "$_config_problems" >&2
+    echo "[obsidian-headless] Restore the file or remove it, then start the container again. Without it, its vault is set up again." >&2
+  fi
   exit 1
 }
 

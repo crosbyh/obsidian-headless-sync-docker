@@ -4,7 +4,8 @@ services:
     container_name: obsidian-sync
     # Every variable in .env reaches the container, so set VAULT_NAME, numbered
     # vaults (VAULT_NAME_1, ...) and all other settings there, not here. See
-    # .env.example. Shell variables do not override them.
+    # .env.example. Shell variables do not override them, except the two used in
+    # this file: VAULT_HOST_PATH and GHCR_REPO.
     env_file: .env
     volumes:
       - ${VAULT_HOST_PATH:-./vault}:/vault

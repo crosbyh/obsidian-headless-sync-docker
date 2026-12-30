@@ -5,7 +5,8 @@
 # Sourcing it sets PUID, PGID and VAULT_PATH to their defaults if unset, and
 # exports where ob keeps its state (XDG_CONFIG_HOME) and a writable HOME.
 # It then provides:
-#   load_secret <variable>   resolve a secret given directly or as a file
+#   load_secret <variable>   resolve a secret given directly or as a file; only
+#                            startup uses it
 #   vaults_are_numbered      whether VAULT_NAME_1... replace VAULT_NAME
 #   each_vault <command>     run a command for every configured vault
 
